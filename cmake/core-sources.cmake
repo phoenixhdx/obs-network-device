@@ -39,6 +39,29 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/refcam/ptz-process-runner.cpp
   ${NETDEV_ROOT}/src/refcam/reference-store.hpp
   ${NETDEV_ROOT}/src/refcam/reference-store.cpp
+  # Face selection + PTZ face tracking: plain C++ (no Qt) ...
+  ${NETDEV_ROOT}/src/facetrack/face-types.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-image.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-image.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-decoders.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-decoders.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-engine.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-engine-ort.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-tracker.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-tracker.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-framing.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-framing.cpp
+  ${NETDEV_ROOT}/src/facetrack/ptz-face-controller.hpp
+  ${NETDEV_ROOT}/src/facetrack/ptz-face-controller.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-track-session.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-track-session.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-worker.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-worker.cpp
+  # ... and its Qt glue (no libobs)
+  ${NETDEV_ROOT}/src/facetrack/qimage-rgb.hpp
+  ${NETDEV_ROOT}/src/facetrack/qimage-rgb.cpp
+  ${NETDEV_ROOT}/src/facetrack/face-settings.hpp
+  ${NETDEV_ROOT}/src/facetrack/face-settings.cpp
 )
 
 set(NETDEV_REFCAM_TEST_SOURCES
@@ -47,4 +70,12 @@ set(NETDEV_REFCAM_TEST_SOURCES
   ${NETDEV_ROOT}/tests/test-extras.hpp
   ${NETDEV_ROOT}/tests/sim/ptz-sim.hpp
   ${NETDEV_ROOT}/tests/sim/ptz-sim.cpp
+)
+
+set(NETDEV_FACE_TEST_SOURCES
+  ${NETDEV_ROOT}/tests/test_facetrack.cpp
+  ${NETDEV_ROOT}/tests/sim/ptz-sim.hpp
+  ${NETDEV_ROOT}/tests/sim/ptz-sim.cpp
+  ${NETDEV_ROOT}/tests/sim/face-sim.hpp
+  ${NETDEV_ROOT}/tests/sim/face-sim.cpp
 )

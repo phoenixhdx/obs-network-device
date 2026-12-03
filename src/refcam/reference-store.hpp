@@ -51,6 +51,8 @@ public:
     bool saveFovModel(const QString &cameraKey, const refcam::FovModel &model) const;
     bool loadFovModel(const QString &cameraKey, const QString &fallbackKey, refcam::FovModel &out) const;
 
+    const QString &referenceDir() const { return m_refDir; }
+
     static QString newReferenceId();
     static QString defaultColor(int index);
 
