@@ -19,27 +19,11 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Xml)
 
-# Core ONVIF & device-provider static library (no libobs runtime dependency so tests link cleanly)
-add_library(obs-network-device-core STATIC
-  src/core/device-types.hpp
-  src/core/device-provider.hpp
-  src/core/device-registry.hpp
-  src/core/device-registry.cpp
-  src/core/stream-options.hpp
-  src/core/stream-options.cpp
-  src/core/panorama-builder.hpp
-  src/core/panorama-builder.cpp
-  src/core/panorama-store.hpp
-  src/core/panorama-store.cpp
-  src/onvif/onvif-auth.hpp
-  src/onvif/onvif-auth.cpp
-  src/onvif/ws-discovery.hpp
-  src/onvif/ws-discovery.cpp
-  src/onvif/onvif-client.hpp
-  src/onvif/onvif-client.cpp
-  src/onvif/onvif-provider.hpp
-  src/onvif/onvif-provider.cpp
-)
+# Core ONVIF & device-provider static library (no libobs runtime dependency so tests link cleanly).
+# The source list is shared with the stand-alone test build (tests/CMakeLists.txt).
+set(NETDEV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-sources.cmake")
+add_library(obs-network-device-core STATIC ${NETDEV_CORE_SOURCES})
 
 set_target_properties(obs-network-device-core PROPERTIES
   AUTOMOC ON
@@ -124,6 +108,19 @@ if(BUILD_TESTS)
   )
   add_test(NAME OnvifCoreTests COMMAND obs-network-device-tests)
 
+  # Reference camera / PTZ calibration tests driven by the simulator in tests/sim
+  add_executable(obs-network-device-refcam-tests ${NETDEV_REFCAM_TEST_SOURCES})
+  set_target_properties(obs-network-device-refcam-tests PROPERTIES
+    AUTOMOC ON
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+  )
+  target_include_directories(obs-network-device-refcam-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  target_link_libraries(obs-network-device-refcam-tests PRIVATE
+    obs-network-device-core
+  )
+  add_test(NAME RefCamTests COMMAND obs-network-device-refcam-tests)
+
   if(OS_WINDOWS)
     # Locate Qt6 DLLs for test runner (from obs-deps-qt6)
     get_target_property(_qt6_core_loc Qt6::Core IMPORTED_LOCATION_RELEASE)
@@ -147,7 +144,7 @@ if(BUILD_TESTS)
       if(EXISTS "${_qt6_plugins_dir}")
         list(APPEND _qt6_env "QT_PLUGIN_PATH=path_list_prepend:${_qt6_plugins_dir}")
       endif()
-      set_tests_properties(OnvifCoreTests PROPERTIES
+      set_tests_properties(OnvifCoreTests RefCamTests PROPERTIES
         ENVIRONMENT_MODIFICATION "${_qt6_env}"
       )
     endif()
