@@ -159,7 +159,6 @@ private:
     int m_refTargetIdx = -1;
     Vec2 m_refCandidate;
     int m_refCandidateHits = 0;
-    bool m_stopSent = true;
 };
 
 } // namespace netdev::facetrack

@@ -275,8 +275,8 @@ QVector<DiscoveredDevice> WsDiscovery::parseProbeMatchXml(const QByteArray &xml,
 
         const QStringList scopes = scopesText.trimmed().split(wsRe, Qt::SkipEmptyParts);
         for (const QString &scope : scopes) {
-            const int nameIdx = scope.indexOf(QStringLiteral("/name/"), 0, Qt::CaseInsensitive);
-            const int hwIdx = scope.indexOf(QStringLiteral("/hardware/"), 0, Qt::CaseInsensitive);
+            const int nameIdx = static_cast<int>(scope.indexOf(QStringLiteral("/name/"), 0, Qt::CaseInsensitive));
+            const int hwIdx = static_cast<int>(scope.indexOf(QStringLiteral("/hardware/"), 0, Qt::CaseInsensitive));
             if (scope.contains(QStringLiteral("onvif://www.onvif.org/name/"), Qt::CaseInsensitive) &&
                 nameIdx >= 0) {
                 const QString rawName = scope.mid(nameIdx + 6);

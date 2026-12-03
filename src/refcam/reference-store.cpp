@@ -73,7 +73,7 @@ QVector<ReferenceCameraConfig> ReferenceStore::loadReferences() const
     if (!readJson(QDir(m_refDir).filePath(QStringLiteral("references.json")), root)) {
         return out;
     }
-    for (const QJsonValue &v : root.value(QStringLiteral("references")).toArray()) {
+    for (const QJsonValue v : root.value(QStringLiteral("references")).toArray()) {
         const QJsonObject o = v.toObject();
         ReferenceCameraConfig r;
         r.id = o.value(QStringLiteral("id")).toString();
@@ -87,7 +87,7 @@ QVector<ReferenceCameraConfig> ReferenceStore::loadReferences() const
         r.selectedPtz = o.value(QStringLiteral("selectedPtz")).toInt(0);
         r.avoidProgram = o.value(QStringLiteral("avoidProgram")).toBool(false);
         r.depthBlend = o.value(QStringLiteral("depthBlend")).toDouble(0.0);
-        for (const QJsonValue &pv : o.value(QStringLiteral("ptzs")).toArray()) {
+        for (const QJsonValue pv : o.value(QStringLiteral("ptzs")).toArray()) {
             const QJsonObject po = pv.toObject();
             ReferencePtzLink l;
             l.cameraKey = po.value(QStringLiteral("cameraKey")).toString();
@@ -97,7 +97,7 @@ QVector<ReferenceCameraConfig> ReferenceStore::loadReferences() const
             l.fallbackHostKey = po.value(QStringLiteral("fallbackHostKey")).toString();
             l.displayName = po.value(QStringLiteral("displayName")).toString();
             l.color = po.value(QStringLiteral("color")).toString();
-            for (const QJsonValue &sv : po.value(QStringLiteral("extraSourceUuids")).toArray()) {
+            for (const QJsonValue sv : po.value(QStringLiteral("extraSourceUuids")).toArray()) {
                 l.extraSourceUuids << sv.toString();
             }
             r.ptzs.push_back(l);
@@ -200,7 +200,7 @@ bool ReferenceStore::loadCalibration(const QString &referenceId, const QString &
     out.refHeight = o.value(QStringLiteral("refHeight")).toInt();
     out.kind = refcam::modelKindFromName(o.value(QStringLiteral("model")).toString().toStdString());
     out.updatedAtIso = o.value(QStringLiteral("updatedAt")).toString().toStdString();
-    for (const QJsonValue &v : o.value(QStringLiteral("points")).toArray()) {
+    for (const QJsonValue v : o.value(QStringLiteral("points")).toArray()) {
         const QJsonObject po = v.toObject();
         refcam::CalPoint p;
         p.u = po.value(QStringLiteral("u")).toDouble();
@@ -245,7 +245,7 @@ bool ReferenceStore::loadFovModel(const QString &cameraKey, const QString &fallb
         return false;
     }
     std::vector<refcam::FovSample> samples;
-    for (const QJsonValue &v : o.value(QStringLiteral("samples")).toArray()) {
+    for (const QJsonValue v : o.value(QStringLiteral("samples")).toArray()) {
         const QJsonObject so = v.toObject();
         samples.push_back(refcam::FovSample{so.value(QStringLiteral("zoom")).toDouble(),
                                             so.value(QStringLiteral("panGain")).toDouble(),

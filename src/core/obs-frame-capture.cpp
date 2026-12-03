@@ -108,7 +108,7 @@ void graphicsCaptureTask(void *param)
                                         QImage::Format_RGBX8888);
                         if (!captured.isNull()) {
                             const int copyBytes = std::min<int>(
-                                captured.bytesPerLine(), static_cast<int>(videoLinesize));
+                                static_cast<int>(captured.bytesPerLine()), static_cast<int>(videoLinesize));
                             for (uint32_t y = 0; y < dstH; ++y) {
                                 std::memcpy(captured.scanLine(static_cast<int>(y)),
                                             videoData + static_cast<size_t>(y) * videoLinesize,
