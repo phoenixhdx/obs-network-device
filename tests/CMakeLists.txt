@@ -29,3 +29,16 @@ add_executable(obs-network-device-refcam-tests ${NETDEV_REFCAM_TEST_SOURCES})
 target_include_directories(obs-network-device-refcam-tests PRIVATE "${NETDEV_ROOT}/tests")
 target_link_libraries(obs-network-device-refcam-tests PRIVATE obs-network-device-core)
 add_test(NAME RefCamTests COMMAND obs-network-device-refcam-tests)
+
+# Optional offscreen widget test (needs Qt6 Widgets + Test)
+find_package(Qt6 QUIET COMPONENTS Widgets Test)
+if(Qt6Widgets_FOUND AND Qt6Test_FOUND)
+  add_executable(obs-network-device-widget-tests
+    "${NETDEV_ROOT}/tests/test_refcam_widgets.cpp"
+    "${NETDEV_ROOT}/src/ui/reference-view-widget.hpp"
+    "${NETDEV_ROOT}/src/ui/reference-view-widget.cpp"
+  )
+  target_link_libraries(obs-network-device-widget-tests PRIVATE obs-network-device-core Qt6::Widgets Qt6::Test)
+  add_test(NAME RefCamWidgetTests COMMAND obs-network-device-widget-tests)
+  set_tests_properties(RefCamWidgetTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

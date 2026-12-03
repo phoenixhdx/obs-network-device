@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "source/network-device-source.hpp"
 #include "ui/device-explorer-dialog.hpp"
 #include "ui/ptz-dock.hpp"
+#include "ui/reference-dock.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -41,9 +42,58 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-network-device", "en-US")
 namespace {
 
 constexpr const char *kPtzDockId = "obs_network_device_ptz_dock";
+constexpr const char *kRefDockId = "obs_network_device_reference_dock";
+constexpr int kRefHotkeyCount = 9;
 
 bool g_frontendExited = false;
 QPointer<netdev::PtzDockWidget> g_ptzDock;
+QPointer<netdev::ReferenceDockWidget> g_refDock;
+obs_hotkey_id g_refHotkeys[kRefHotkeyCount];
+
+// Hotkeys "Reference camera: select PTZ 1..9" (Settings > Hotkeys), saved with the
+// scene collection.
+void onRefHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+    if (!pressed) {
+        return;
+    }
+    const int index = static_cast<int>(reinterpret_cast<intptr_t>(data));
+    QMetaObject::invokeMethod(
+        qApp,
+        [index]() {
+            if (g_refDock) {
+                g_refDock->selectPtzIndex(index);
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+void registerRefHotkeys()
+{
+    for (int i = 0; i < kRefHotkeyCount; ++i) {
+        const QByteArray name = QStringLiteral("obs_network_device.refcam.select_ptz_%1").arg(i + 1).toUtf8();
+        const QByteArray desc =
+            QString::fromUtf8(obs_module_text("RefCam.Hotkey.SelectPtz")).arg(i + 1).toUtf8();
+        g_refHotkeys[i] = obs_hotkey_register_frontend(name.constData(), desc.constData(), onRefHotkey,
+                                                        reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+    }
+}
+
+void onFrontendSave(obs_data_t *saveData, bool saving, void *)
+{
+    for (int i = 0; i < kRefHotkeyCount; ++i) {
+        const QByteArray key = QStringLiteral("netdev_refcam_ptz_%1").arg(i + 1).toUtf8();
+        if (saving) {
+            obs_data_array_t *arr = obs_hotkey_save(g_refHotkeys[i]);
+            obs_data_set_array(saveData, key.constData(), arr);
+            obs_data_array_release(arr);
+        } else {
+            obs_data_array_t *arr = obs_data_get_array(saveData, key.constData());
+            obs_hotkey_load(g_refHotkeys[i], arr);
+            obs_data_array_release(arr);
+        }
+    }
+}
 QObject *g_contextMenuFilter = nullptr;
 
 obs_source_t *getEditableSceneSource()
@@ -261,7 +311,9 @@ void onFrontendEvent(enum obs_frontend_event event, void *privateData)
         g_frontendExited = true;
         cleanupContextMenuFilter();
         obs_frontend_remove_dock(kPtzDockId);
+        obs_frontend_remove_dock(kRefDockId);
         g_ptzDock.clear();
+        g_refDock.clear();
         break;
     }
     default:
@@ -320,6 +372,25 @@ void openExplorerAndCreateSource()
 }
 
 } // namespace
+
+void showNetworkDeviceReferenceDock()
+{
+    if (g_frontendExited || !g_refDock) {
+        return;
+    }
+    QDockWidget *dock = nullptr;
+    for (QWidget *w = g_refDock->parentWidget(); w; w = w->parentWidget()) {
+        if (auto *candidate = qobject_cast<QDockWidget *>(w)) {
+            dock = candidate;
+            break;
+        }
+    }
+    if (dock) {
+        dock->show();
+        dock->raise();
+        dock->activateWindow();
+    }
+}
 
 void showNetworkDevicePtzDock(const QString &sourceUuid)
 {
@@ -388,6 +459,18 @@ bool obs_module_load(void)
     g_ptzDock = ptzDock;
     obs_frontend_add_dock_by_id(kPtzDockId, obs_module_text("NetworkDevice.PtzDockTitle"), ptzDock);
 
+    QString referenceDir;
+    if (char *refPath = obs_module_config_path("reference")) {
+        referenceDir = QString::fromUtf8(refPath);
+        bfree(refPath);
+        QDir().mkpath(referenceDir);
+    }
+    auto *refDock = new netdev::ReferenceDockWidget(referenceDir, storageDir, mainWin);
+    g_refDock = refDock;
+    obs_frontend_add_dock_by_id(kRefDockId, obs_module_text("RefCam.DockTitle"), refDock);
+    registerRefHotkeys();
+    obs_frontend_add_save_callback(onFrontendSave, nullptr);
+
     if (qApp) {
         cleanupContextMenuFilter();
         g_contextMenuFilter = new SourceContextMenuFilter(mainWin);
@@ -410,6 +493,14 @@ bool obs_module_load(void)
         });
     }
 
+    auto *refToolsAction = static_cast<QAction *>(
+        obs_frontend_add_tools_menu_qaction(obs_module_text("RefCam.ToolsMenu")));
+    if (refToolsAction) {
+        QObject::connect(refToolsAction, &QAction::triggered, refToolsAction, []() {
+            showNetworkDeviceReferenceDock();
+        });
+    }
+
     obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
     obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
@@ -421,8 +512,14 @@ void obs_module_unload(void)
     cleanupContextMenuFilter();
     if (!g_frontendExited) {
         obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
+        obs_frontend_remove_save_callback(onFrontendSave, nullptr);
         obs_frontend_remove_dock(kPtzDockId);
+        obs_frontend_remove_dock(kRefDockId);
+    }
+    for (int i = 0; i < kRefHotkeyCount; ++i) {
+        obs_hotkey_unregister(g_refHotkeys[i]);
     }
     g_ptzDock.clear();
+    g_refDock.clear();
     obs_log(LOG_INFO, "plugin unloaded");
 }

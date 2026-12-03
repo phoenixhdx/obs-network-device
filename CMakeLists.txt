@@ -69,6 +69,17 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/ui/ptz-dock.cpp
   src/ui/virtual-joystick-widget.hpp
   src/ui/virtual-joystick-widget.cpp
+  src/ui/obs-source-helpers.hpp
+  src/ui/obs-source-helpers.cpp
+  src/ui/refcam-text.hpp
+  src/ui/reference-view-widget.hpp
+  src/ui/reference-view-widget.cpp
+  src/ui/reference-setup-dialog.hpp
+  src/ui/reference-setup-dialog.cpp
+  src/ui/reference-calibration-wizard.hpp
+  src/ui/reference-calibration-wizard.cpp
+  src/ui/reference-dock.hpp
+  src/ui/reference-dock.cpp
 )
 
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
@@ -120,6 +131,27 @@ if(BUILD_TESTS)
     obs-network-device-core
   )
   add_test(NAME RefCamTests COMMAND obs-network-device-refcam-tests)
+
+  find_package(Qt6 QUIET COMPONENTS Test)
+  if(Qt6Test_FOUND)
+    add_executable(obs-network-device-widget-tests
+      tests/test_refcam_widgets.cpp
+      src/ui/reference-view-widget.hpp
+      src/ui/reference-view-widget.cpp
+    )
+    set_target_properties(obs-network-device-widget-tests PROPERTIES
+      AUTOMOC ON
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+    )
+    target_link_libraries(obs-network-device-widget-tests PRIVATE
+      obs-network-device-core
+      Qt6::Widgets
+      Qt6::Test
+    )
+    add_test(NAME RefCamWidgetTests COMMAND obs-network-device-widget-tests)
+    set_tests_properties(RefCamWidgetTests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 
   if(OS_WINDOWS)
     # Locate Qt6 DLLs for test runner (from obs-deps-qt6)
