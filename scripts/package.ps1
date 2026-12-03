@@ -89,6 +89,25 @@ if (Test-Path $dataSource) {
     Copy-Item -Path (Join-Path $dataSource "*") -Destination $StageData -Recurse -Force
 }
 
+# Seguimiento de caras: ONNX Runtime (junto a la DLL), modelos YuNet / SFace y licencias,
+# descargados y verificados (SHA-256) por CMake en <build>\face-deps.
+$faceDeps = $null
+$probeDir = $dllItem.Directory
+while ($probeDir -and -not $faceDeps) {
+    $candidate = Join-Path $probeDir.FullName "face-deps"
+    if (Test-Path $candidate) { $faceDeps = $candidate }
+    $probeDir = $probeDir.Parent
+}
+if ($faceDeps) {
+    Copy-Item -Path (Join-Path $faceDeps "bin\*") -Destination $StageBin -Force
+    New-Item -ItemType Directory -Path (Join-Path $StageData "models") -Force | Out-Null
+    Copy-Item -Path (Join-Path $faceDeps "models\*") -Destination (Join-Path $StageData "models") -Force
+    New-Item -ItemType Directory -Path (Join-Path $StageData "licenses") -Force | Out-Null
+    Copy-Item -Path (Join-Path $faceDeps "licenses\*") -Destination (Join-Path $StageData "licenses") -Force
+} else {
+    Write-Warning "No se encontro face-deps junto a la compilacion: el seguimiento de caras quedara sin motor (ONNX Runtime / modelos)."
+}
+
 $licensePath = Join-Path $RepoRoot "LICENSE"
 if (Test-Path $licensePath) {
     Copy-Item -Path $licensePath -Destination (Join-Path $StageRoot "LICENSE") -Force

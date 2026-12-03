@@ -23,7 +23,10 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Xml)
 # The source list is shared with the stand-alone test build (tests/CMakeLists.txt).
 set(NETDEV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/core-sources.cmake")
+# Face tracking: pinned ONNX Runtime + YuNet/SFace downloads (see cmake/face-deps.cmake)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/face-deps.cmake")
 add_library(obs-network-device-core STATIC ${NETDEV_CORE_SOURCES})
+netdev_enable_face_engine(obs-network-device-core)
 
 set_target_properties(obs-network-device-core PROPERTIES
   AUTOMOC ON
@@ -80,6 +83,9 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/ui/reference-calibration-wizard.cpp
   src/ui/reference-dock.hpp
   src/ui/reference-dock.cpp
+  src/ui/reference-dock-face.cpp
+  src/ui/face-tracking-settings-dialog.hpp
+  src/ui/face-tracking-settings-dialog.cpp
 )
 
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES
@@ -103,6 +109,34 @@ target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# Face tracking runtime files: ONNX Runtime next to the plugin binary (loaded at run time),
+# the default models in data/models and the third-party licenses in data/licenses.
+if(OS_WINDOWS)
+  set(_face_bin "${CMAKE_PROJECT_NAME}/bin/64bit")
+  set(_face_data "${CMAKE_PROJECT_NAME}/data")
+elseif(OS_MACOS)
+  set(_face_bin "${CMAKE_PROJECT_NAME}.plugin/Contents/MacOS")
+  set(_face_data "${CMAKE_PROJECT_NAME}.plugin/Contents/Resources")
+else()
+  set(_face_bin "${CMAKE_INSTALL_LIBDIR}/obs-plugins/${CMAKE_PROJECT_NAME}")
+  set(_face_data "${CMAKE_INSTALL_DATAROOTDIR}/obs/obs-plugins/${CMAKE_PROJECT_NAME}")
+endif()
+file(GLOB _face_runtime "${NETDEV_FACE_DEPS_DIR}/bin/*")
+file(GLOB _face_models "${NETDEV_FACE_DEPS_DIR}/models/*.onnx")
+file(GLOB _face_licenses "${NETDEV_FACE_DEPS_DIR}/licenses/*")
+if(NOT OS_WINDOWS AND NOT OS_MACOS)
+  list(FILTER _face_runtime EXCLUDE REGEX "libonnxruntime\\.so$") # the loader opens libonnxruntime.so.1
+endif()
+if(_face_runtime)
+  install(FILES ${_face_runtime} DESTINATION "${_face_bin}")
+endif()
+if(_face_models)
+  install(FILES ${_face_models} DESTINATION "${_face_data}/models")
+endif()
+if(_face_licenses)
+  install(FILES ${_face_licenses} DESTINATION "${_face_data}/licenses")
+endif()
 
 if(BUILD_TESTS)
   enable_testing()
@@ -131,6 +165,18 @@ if(BUILD_TESTS)
     obs-network-device-core
   )
   add_test(NAME RefCamTests COMMAND obs-network-device-refcam-tests)
+
+  # Face tracking tests (simulator + optional real models)
+  add_executable(obs-network-device-face-tests ${NETDEV_FACE_TEST_SOURCES})
+  set_target_properties(obs-network-device-face-tests PROPERTIES
+    AUTOMOC ON
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+  )
+  target_include_directories(obs-network-device-face-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  target_link_libraries(obs-network-device-face-tests PRIVATE obs-network-device-core)
+  netdev_face_test_definitions(obs-network-device-face-tests)
+  add_test(NAME FaceTrackingTests COMMAND obs-network-device-face-tests)
 
   find_package(Qt6 QUIET COMPONENTS Test)
   if(Qt6Test_FOUND)
@@ -176,7 +222,7 @@ if(BUILD_TESTS)
       if(EXISTS "${_qt6_plugins_dir}")
         list(APPEND _qt6_env "QT_PLUGIN_PATH=path_list_prepend:${_qt6_plugins_dir}")
       endif()
-      set_tests_properties(OnvifCoreTests RefCamTests PROPERTIES
+      set_tests_properties(OnvifCoreTests RefCamTests FaceTrackingTests PROPERTIES
         ENVIRONMENT_MODIFICATION "${_qt6_env}"
       )
     endif()

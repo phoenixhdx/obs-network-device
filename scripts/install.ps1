@@ -72,6 +72,25 @@ if (Test-Path $dataSource) {
     Copy-Item -Path (Join-Path $dataSource "*") -Destination $destData -Recurse -Force
 }
 
+# Seguimiento de caras: ONNX Runtime (junto a la DLL), modelos YuNet / SFace y licencias,
+# descargados y verificados (SHA-256) por CMake en <build>\face-deps.
+$faceDeps = $null
+$probeDir = $dllItem.Directory
+while ($probeDir -and -not $faceDeps) {
+    $candidate = Join-Path $probeDir.FullName "face-deps"
+    if (Test-Path $candidate) { $faceDeps = $candidate }
+    $probeDir = $probeDir.Parent
+}
+if ($faceDeps) {
+    Copy-Item -Path (Join-Path $faceDeps "bin\*") -Destination $destBin -Force
+    New-Item -ItemType Directory -Path (Join-Path $destData "models") -Force | Out-Null
+    Copy-Item -Path (Join-Path $faceDeps "models\*") -Destination (Join-Path $destData "models") -Force
+    New-Item -ItemType Directory -Path (Join-Path $destData "licenses") -Force | Out-Null
+    Copy-Item -Path (Join-Path $faceDeps "licenses\*") -Destination (Join-Path $destData "licenses") -Force
+} else {
+    Write-Warning "No se encontro face-deps junto a la compilacion: el seguimiento de caras quedara sin motor (ONNX Runtime / modelos)."
+}
+
 Write-Host "Plugin instalado correctamente en: $DestRoot" -ForegroundColor Green
 Write-Host ("Origen DLL: " + $dllSource) -ForegroundColor DarkGray
 Get-ChildItem $DestRoot -Recurse -File | ForEach-Object {

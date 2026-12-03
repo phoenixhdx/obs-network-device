@@ -34,6 +34,10 @@ ReferenceDockWidget::ReferenceDockWidget(const QString &referenceDir, const QStr
     : QWidget(parent), m_store(referenceDir, camerasDir)
 {
     setupUi();
+    m_clock.start();
+    loadFaceSettings();
+    createFaceWorker();
+    connect(&m_faceTimer, &QTimer::timeout, this, &ReferenceDockWidget::onFaceTimer);
     connect(&m_frameTimer, &QTimer::timeout, this, &ReferenceDockWidget::pollFrame);
     connect(&m_poseTimer, &QTimer::timeout, this, &ReferenceDockWidget::pollPoses);
     connect(&m_liveTimer, &QTimer::timeout, this, &ReferenceDockWidget::updateLive);
@@ -45,6 +49,8 @@ ReferenceDockWidget::ReferenceDockWidget(const QString &referenceDir, const QStr
 
 ReferenceDockWidget::~ReferenceDockWidget()
 {
+    m_faceTimer.stop();
+    m_faceWorker.reset(); // joins the analysis thread before anything else goes away
     stopTimers();
     // The wizard uses this dock's ONVIF client and store: destroy it now, not later.
     delete m_wizard.data();
@@ -91,9 +97,21 @@ void ReferenceDockWidget::setupUi()
     opts->addWidget(m_depthRow);
     root->addLayout(opts);
 
+    setupFaceUi(root);
+
     m_view = new ReferenceViewWidget(this);
     m_view->setPlaceholderText(L("RefCam.Dock.Empty"));
-    root->addWidget(m_view, 1);
+    m_view->setHoldEnabled(true);
+    m_view->setToolTip(L("FaceTrack.HoldHint"));
+    root->addWidget(m_view, 3);
+
+    // PTZ image of the tracking camera, with the tracked face (plugin view only).
+    m_ptzView = new ReferenceViewWidget(this);
+    m_ptzView->setBoxSelectionEnabled(false);
+    m_ptzView->setPlaceholderText(L("FaceTrack.PtzViewWaiting"));
+    m_ptzView->setMinimumHeight(100);
+    m_ptzView->setVisible(false);
+    root->addWidget(m_ptzView, 2);
 
     m_status = new QLabel(this);
     m_status->setWordWrap(true);
@@ -120,6 +138,12 @@ void ReferenceDockWidget::setupUi()
     connect(m_ptzGroup, &QButtonGroup::idClicked, this, [this](int id) { selectPtzIndex(id); });
     connect(m_view, &ReferenceViewWidget::clicked, this, &ReferenceDockWidget::onViewClicked);
     connect(m_view, &ReferenceViewWidget::boxSelected, this, &ReferenceDockWidget::onViewBox);
+    connect(m_view, &ReferenceViewWidget::holdStarted, this, &ReferenceDockWidget::onHoldStarted);
+    connect(m_view, &ReferenceViewWidget::holdMoved, this, &ReferenceDockWidget::onHoldMoved);
+    connect(m_view, &ReferenceViewWidget::holdReleased, this, &ReferenceDockWidget::onHoldReleased);
+    connect(m_view, &ReferenceViewWidget::holdCancelled, this, &ReferenceDockWidget::onHoldCancelled);
+    connect(m_view, &ReferenceViewWidget::escapePressed, this, &ReferenceDockWidget::stopAllFaceTracking);
+    connect(m_ptzView, &ReferenceViewWidget::escapePressed, this, &ReferenceDockWidget::stopAllFaceTracking);
 }
 
 ReferenceCameraConfig *ReferenceDockWidget::currentRef()
@@ -214,6 +238,7 @@ void ReferenceDockWidget::rebuildPtzs()
     rebuildButtons();
     updateDepthControls();
     refreshOverlay();
+    refreshFaceSessionsAfterRebuild();
 }
 
 void ReferenceDockWidget::rebuildButtons()
@@ -339,6 +364,7 @@ void ReferenceDockWidget::pollFrame()
         self->m_frameInFlight = false;
         if (!img.isNull() && uuid == self->m_refUuid) {
             self->m_view->setImage(img);
+            self->onReferenceImageForFaces(img);
         }
     });
 }
@@ -395,6 +421,7 @@ void ReferenceDockWidget::updateLive()
     if (changed) {
         updateButtonTexts();
         refreshOverlay();
+        applyProgramToFaceSessions();
     }
 }
 
@@ -487,6 +514,12 @@ int ReferenceDockWidget::choosePtz(Qt::KeyboardModifiers mods, bool &switched)
 
 void ReferenceDockWidget::onViewClicked(double u, double v, Qt::KeyboardModifiers mods)
 {
+    // A click elsewhere stops the face tracking of the selected PTZ (the camera stays where
+    // it is; click again to aim it).
+    const int sel = selectedPtzIndex();
+    if (sel >= 0 && stopFaceTracking(m_ptzs.at(sel).link.cameraKey)) {
+        return;
+    }
     bool switched = false;
     const int idx = choosePtz(mods, switched);
     if (idx < 0) {
@@ -521,6 +554,10 @@ void ReferenceDockWidget::onViewClicked(double u, double v, Qt::KeyboardModifier
 
 void ReferenceDockWidget::onViewBox(double u0, double v0, double u1, double v1, Qt::KeyboardModifiers mods)
 {
+    const int sel = selectedPtzIndex();
+    if (sel >= 0) {
+        stopFaceTracking(m_ptzs.at(sel).link.cameraKey); // a manual framing replaces the tracking
+    }
     bool switched = false;
     const int idx = choosePtz(mods, switched);
     if (idx < 0) {

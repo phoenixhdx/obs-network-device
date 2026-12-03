@@ -1,5 +1,6 @@
 #include "reference-view-widget.hpp"
 
+#include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -21,6 +22,42 @@ ReferenceViewWidget::ReferenceViewWidget(QWidget *parent) : QWidget(parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
+    m_holdTimer.setSingleShot(true);
+    m_holdTimer.setInterval(kHoldMs);
+    connect(&m_holdTimer, &QTimer::timeout, this, &ReferenceViewWidget::onHoldTimer);
+}
+
+void ReferenceViewWidget::setFaces(const QVector<FaceOverlay> &faces)
+{
+    m_faces = faces;
+    update();
+}
+
+void ReferenceViewWidget::setFramingBox(const facetrack::Box &box, const QColor &color, bool active)
+{
+    m_framingBox = box;
+    m_framingColor = color;
+    m_hasFramingBox = active;
+    update();
+}
+
+void ReferenceViewWidget::setBadge(const QString &text, const QColor &color)
+{
+    m_badge = text;
+    m_badgeColor = color;
+    update();
+}
+
+void ReferenceViewWidget::onHoldTimer()
+{
+    if (!m_pressed || m_dragging || !m_holdEnabled) {
+        return;
+    }
+    m_holding = true;
+    double u = 0.0, v = 0.0;
+    refcam::widgetToNorm(imageRect(), m_dragPos.x(), m_dragPos.y(), u, v);
+    setCursor(Qt::PointingHandCursor);
+    emit holdStarted(refcam::clamp01(u), refcam::clamp01(v));
 }
 
 QSize ReferenceViewWidget::sizeHint() const
@@ -221,6 +258,57 @@ void ReferenceViewWidget::paintEvent(QPaintEvent *)
         p.drawEllipse(c, 12.0, 12.0);
     }
 
+    if (m_hasFramingBox) {
+        const QRectF r = QRectF(toWidget(m_framingBox.x, m_framingBox.y),
+                                toWidget(m_framingBox.right(), m_framingBox.bottom()))
+                             .normalized();
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(m_framingColor, 1.2, Qt::DashDotLine));
+        p.drawRect(r);
+    }
+
+    for (const FaceOverlay &f : m_faces) {
+        const facetrack::Box &b = f.det.box;
+        const QRectF r = QRectF(toWidget(b.x, b.y), toWidget(b.right(), b.bottom())).normalized();
+        p.setBrush(Qt::NoBrush);
+        if (!f.emphasized) {
+            p.setPen(QPen(f.color, 1.2));
+            p.drawRect(r);
+        } else {
+            // Contour: box corners, head ellipse and the five landmarks.
+            QColor fill = f.color;
+            fill.setAlpha(35);
+            p.setPen(QPen(f.color, 2.2));
+            p.setBrush(fill);
+            p.drawEllipse(r.adjusted(-0.08 * r.width(), -0.12 * r.height(), 0.08 * r.width(), 0.06 * r.height()));
+            p.setBrush(Qt::NoBrush);
+            const double c = std::min(r.width(), r.height()) * 0.25;
+            const QPointF corners[4] = {r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()};
+            const double sx[4] = {1, -1, -1, 1}, sy[4] = {1, 1, -1, -1};
+            for (int i = 0; i < 4; ++i) {
+                p.drawLine(corners[i], corners[i] + QPointF(sx[i] * c, 0));
+                p.drawLine(corners[i], corners[i] + QPointF(0, sy[i] * c));
+            }
+            p.setPen(QPen(QColor(255, 255, 255), 1.0));
+            p.setBrush(f.color);
+            const double rad = std::clamp(r.width() * 0.035, 1.8, 4.0);
+            for (const refcam::Vec2 &l : f.det.landmarks) {
+                p.drawEllipse(toWidget(l.x, l.y), rad, rad);
+            }
+            p.setBrush(Qt::NoBrush);
+        }
+        if (!f.label.isEmpty()) {
+            QFont font = p.font();
+            font.setBold(f.emphasized);
+            p.setFont(font);
+            const QPointF tp(r.left(), r.top() - 5);
+            p.setPen(QColor(0, 0, 0, 200));
+            p.drawText(tp + QPointF(1, 1), f.label);
+            p.setPen(f.color);
+            p.drawText(tp, f.label);
+        }
+    }
+
     if (m_dragging) {
         const QRectF r = QRectF(m_pressPos, m_dragPos).normalized();
         p.setBrush(QColor(16, 185, 129, 45));
@@ -231,6 +319,21 @@ void ReferenceViewWidget::paintEvent(QPaintEvent *)
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(QColor(100, 116, 139, 180), 1.0));
     p.drawRect(ir);
+
+    if (!m_badge.isEmpty()) {
+        QFont font = p.font();
+        font.setBold(true);
+        p.setFont(font);
+        const QFontMetricsF fm(font);
+        const QRectF br(ir.left() + 6, ir.top() + 6, fm.horizontalAdvance(m_badge) + 16, fm.height() + 6);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 170));
+        p.drawRoundedRect(br, 4, 4);
+        p.setBrush(m_badgeColor);
+        p.drawEllipse(QPointF(br.left() + 7, br.center().y()), 3.5, 3.5);
+        p.setPen(m_badgeColor);
+        p.drawText(br.adjusted(13, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, m_badge);
+    }
 }
 
 void ReferenceViewWidget::mousePressEvent(QMouseEvent *event)
@@ -239,21 +342,25 @@ void ReferenceViewWidget::mousePressEvent(QMouseEvent *event)
         QWidget::mousePressEvent(event);
         return;
     }
-    double u, v;
+    double u = 0.0, v = 0.0;
     if (!refcam::widgetToNorm(imageRect(), event->position().x(), event->position().y(), u, v)) {
         return;
     }
     m_pressed = true;
     m_dragging = false;
+    m_holding = false;
     m_pressPos = event->position();
     m_dragPos = m_pressPos;
+    if (m_holdEnabled) {
+        m_holdTimer.start();
+    }
     event->accept();
 }
 
 void ReferenceViewWidget::mouseMoveEvent(QMouseEvent *event)
 {
     if (!m_pressed) {
-        double u, v;
+        double u = 0.0, v = 0.0;
         const bool inside = !m_image.isNull() &&
                             refcam::widgetToNorm(imageRect(), event->position().x(), event->position().y(), u, v);
         setCursor(inside ? Qt::CrossCursor : Qt::ArrowCursor);
@@ -262,9 +369,16 @@ void ReferenceViewWidget::mouseMoveEvent(QMouseEvent *event)
     const refcam::ViewRect vr = imageRect();
     m_dragPos = QPointF(std::clamp(event->position().x(), vr.x, vr.x + vr.w),
                         std::clamp(event->position().y(), vr.y, vr.y + vr.h));
+    if (m_holding) {
+        double u = 0.0, v = 0.0;
+        refcam::widgetToNorm(vr, m_dragPos.x(), m_dragPos.y(), u, v);
+        emit holdMoved(refcam::clamp01(u), refcam::clamp01(v));
+        return;
+    }
     if (m_boxEnabled && !m_dragging &&
         std::hypot(m_dragPos.x() - m_pressPos.x(), m_dragPos.y() - m_pressPos.y()) >= kDragThresholdPx) {
         m_dragging = true;
+        m_holdTimer.stop();
     }
     update();
 }
@@ -276,8 +390,17 @@ void ReferenceViewWidget::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     m_pressed = false;
+    m_holdTimer.stop();
     const refcam::ViewRect vr = imageRect();
-    double u0, v0, u1, v1;
+    double u0 = 0.0, v0 = 0.0, u1 = 0.0, v1 = 0.0;
+    if (m_holding) {
+        m_holding = false;
+        setCursor(Qt::CrossCursor);
+        refcam::widgetToNorm(vr, m_dragPos.x(), m_dragPos.y(), u1, v1);
+        emit holdReleased(refcam::clamp01(u1), refcam::clamp01(v1), event->modifiers());
+        event->accept();
+        return;
+    }
     refcam::widgetToNorm(vr, m_pressPos.x(), m_pressPos.y(), u0, v0);
     if (m_dragging) {
         m_dragging = false;
@@ -295,10 +418,20 @@ void ReferenceViewWidget::mouseReleaseEvent(QMouseEvent *event)
 
 void ReferenceViewWidget::keyPressEvent(QKeyEvent *event)
 {
-    if (event->key() == Qt::Key_Escape && m_pressed) {
-        m_pressed = false;
-        m_dragging = false;
-        update();
+    if (event->key() == Qt::Key_Escape) {
+        if (m_pressed) {
+            const bool wasHolding = m_holding;
+            m_pressed = false;
+            m_dragging = false;
+            m_holding = false;
+            m_holdTimer.stop();
+            update();
+            if (wasHolding) {
+                emit holdCancelled();
+            }
+            return;
+        }
+        emit escapePressed();
         return;
     }
     QWidget::keyPressEvent(event);

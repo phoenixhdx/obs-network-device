@@ -1,5 +1,6 @@
 #pragma once
 
+#include "facetrack/face-types.hpp"
 #include "refcam/refcam-types.hpp"
 #include "refcam/view-geometry.hpp"
 
@@ -8,6 +9,7 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 #include <QWidget>
 
@@ -37,6 +39,14 @@ public:
         refcam::Vec2 lineTo;
     };
 
+    // A detected face drawn over the image (plugin view only: never in OBS frames).
+    struct FaceOverlay {
+        facetrack::FaceDetection det; // normalized to the image
+        QColor color;
+        QString label;
+        bool emphasized = false; // contour (box, ellipse, landmarks) instead of a thin box
+    };
+
     explicit ReferenceViewWidget(QWidget *parent = nullptr);
 
     void setImage(const QImage &image);
@@ -49,12 +59,25 @@ public:
     void setCenterCross(bool on);
     void setBoxSelectionEnabled(bool on) { m_boxEnabled = on; }
     void setCoverageGrid(int grid, const QVector<bool> &covered);
+    void setFaces(const QVector<FaceOverlay> &faces);
+    void setFramingBox(const facetrack::Box &box, const QColor &color, bool active);
+    // State text in the top-left corner ("Tracking", "Searching...", "Lost").
+    void setBadge(const QString &text, const QColor &color);
+    // Press-and-hold (face selection): hold still this long without dragging.
+    void setHoldEnabled(bool on) { m_holdEnabled = on; }
+    static constexpr int kHoldMs = 350;
 
     refcam::ViewRect imageRect() const;
 
 signals:
     void clicked(double u, double v, Qt::KeyboardModifiers modifiers);
     void boxSelected(double u0, double v0, double u1, double v1, Qt::KeyboardModifiers modifiers);
+    // Press-and-hold: started / cursor moved while held / released (no clicked() then).
+    void holdStarted(double u, double v);
+    void holdMoved(double u, double v);
+    void holdReleased(double u, double v, Qt::KeyboardModifiers modifiers);
+    void holdCancelled();
+    void escapePressed();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -66,6 +89,7 @@ protected:
 
 private:
     QPointF toWidget(double u, double v) const;
+    void onHoldTimer();
 
     QImage m_image;
     QString m_placeholder;
@@ -79,6 +103,16 @@ private:
     bool m_boxEnabled = true;
     int m_coverageGrid = 0;
     QVector<bool> m_covered;
+
+    QVector<FaceOverlay> m_faces;
+    facetrack::Box m_framingBox;
+    QColor m_framingColor;
+    bool m_hasFramingBox = false;
+    QString m_badge;
+    QColor m_badgeColor;
+    bool m_holdEnabled = false;
+    bool m_holding = false;
+    QTimer m_holdTimer;
 
     bool m_pressed = false;
     bool m_dragging = false;

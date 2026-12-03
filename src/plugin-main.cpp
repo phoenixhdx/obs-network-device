@@ -44,11 +44,12 @@ namespace {
 constexpr const char *kPtzDockId = "obs_network_device_ptz_dock";
 constexpr const char *kRefDockId = "obs_network_device_reference_dock";
 constexpr int kRefHotkeyCount = 9;
+constexpr int kStopFaceHotkey = kRefHotkeyCount; // extra slot: "stop face tracking"
 
 bool g_frontendExited = false;
 QPointer<netdev::PtzDockWidget> g_ptzDock;
 QPointer<netdev::ReferenceDockWidget> g_refDock;
-obs_hotkey_id g_refHotkeys[kRefHotkeyCount];
+obs_hotkey_id g_refHotkeys[kRefHotkeyCount + 1];
 
 // Hotkeys "Reference camera: select PTZ 1..9" (Settings > Hotkeys), saved with the
 // scene collection.
@@ -61,7 +62,12 @@ void onRefHotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
     QMetaObject::invokeMethod(
         qApp,
         [index]() {
-            if (g_refDock) {
+            if (!g_refDock) {
+                return;
+            }
+            if (index == kStopFaceHotkey) {
+                g_refDock->stopAllFaceTracking();
+            } else {
                 g_refDock->selectPtzIndex(index);
             }
         },
@@ -77,12 +83,16 @@ void registerRefHotkeys()
         g_refHotkeys[i] = obs_hotkey_register_frontend(name.constData(), desc.constData(), onRefHotkey,
                                                         reinterpret_cast<void *>(static_cast<intptr_t>(i)));
     }
+    g_refHotkeys[kStopFaceHotkey] = obs_hotkey_register_frontend(
+        "obs_network_device.refcam.stop_face_tracking", obs_module_text("FaceTrack.Hotkey.Stop"), onRefHotkey,
+        reinterpret_cast<void *>(static_cast<intptr_t>(kStopFaceHotkey)));
 }
 
 void onFrontendSave(obs_data_t *saveData, bool saving, void *)
 {
-    for (int i = 0; i < kRefHotkeyCount; ++i) {
-        const QByteArray key = QStringLiteral("netdev_refcam_ptz_%1").arg(i + 1).toUtf8();
+    for (int i = 0; i <= kRefHotkeyCount; ++i) {
+        const QByteArray key = i == kStopFaceHotkey ? QByteArray("netdev_refcam_stop_face")
+                                                    : QStringLiteral("netdev_refcam_ptz_%1").arg(i + 1).toUtf8();
         if (saving) {
             obs_data_array_t *arr = obs_hotkey_save(g_refHotkeys[i]);
             obs_data_set_array(saveData, key.constData(), arr);
@@ -516,7 +526,7 @@ void obs_module_unload(void)
         obs_frontend_remove_dock(kPtzDockId);
         obs_frontend_remove_dock(kRefDockId);
     }
-    for (int i = 0; i < kRefHotkeyCount; ++i) {
+    for (int i = 0; i <= kRefHotkeyCount; ++i) {
         obs_hotkey_unregister(g_refHotkeys[i]);
     }
     g_ptzDock.clear();

@@ -107,6 +107,58 @@ int main(int argc, char **argv)
         CHECK(!shot.isNull());
     }
 
+    // Face tracking: press-and-hold selects a face (no click), overlays are drawn only on
+    // the widget, never into the image it shows (the frame captured from OBS).
+    {
+        ReferenceViewWidget w;
+        w.resize(640, 360);
+        QImage frame(640, 360, QImage::Format_RGB32);
+        frame.fill(QColor(90, 90, 90));
+        w.setImage(frame);
+        w.setHoldEnabled(true);
+        w.show();
+        QCoreApplication::processEvents();
+        const refcam::ViewRect r = w.imageRect();
+        const QPoint pt(static_cast<int>(r.x + 0.4 * r.w), static_cast<int>(r.y + 0.5 * r.h));
+        QSignalSpy started(&w, &ReferenceViewWidget::holdStarted);
+        QSignalSpy released(&w, &ReferenceViewWidget::holdReleased);
+        QSignalSpy clicked(&w, &ReferenceViewWidget::clicked);
+        QTest::mousePress(&w, Qt::LeftButton, Qt::NoModifier, pt);
+        QTest::qWait(ReferenceViewWidget::kHoldMs + 150);
+        CHECK(started.count() == 1);
+        QTest::mouseRelease(&w, Qt::LeftButton, Qt::NoModifier, pt);
+        CHECK(released.count() == 1);
+        CHECK(clicked.count() == 0);
+        if (released.count() == 1) {
+            CHECK(std::abs(released.at(0).at(0).toDouble() - 0.4) < 3.0 / r.w);
+        }
+        // A quick click is still a click.
+        QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, pt);
+        CHECK(clicked.count() == 1 && released.count() == 1);
+        // Esc while not pressing = stop request.
+        QSignalSpy esc(&w, &ReferenceViewWidget::escapePressed);
+        QTest::keyClick(&w, Qt::Key_Escape);
+        CHECK(esc.count() == 1);
+
+        const QImage before = w.image().copy();
+        const QImage plain = w.grab().toImage();
+        ReferenceViewWidget::FaceOverlay f;
+        f.det.box = facetrack::Box{0.35, 0.3, 0.12, 0.2};
+        for (int i = 0; i < facetrack::kLandmarks; ++i) {
+            f.det.landmarks[i] = refcam::Vec2{0.38 + 0.015 * i, 0.38 + 0.01 * i};
+        }
+        f.color = QColor(250, 204, 21);
+        f.label = QStringLiteral("Tracking");
+        f.emphasized = true;
+        w.setFaces({f});
+        w.setFramingBox(facetrack::Box{0.2, 0.15, 0.4, 0.4}, Qt::white, true);
+        w.setBadge(QStringLiteral("Tracking"), QColor(34, 197, 94));
+        const QImage overlaid = w.grab().toImage();
+        CHECK(overlaid != plain);          // drawn on the view...
+        CHECK(w.image() == before);        // ...but the frame itself is untouched
+        CHECK(w.image().pixel(static_cast<int>(0.41 * 640), static_cast<int>(0.4 * 360)) == QColor(90, 90, 90).rgb());
+    }
+
     if (g_failures) {
         std::fprintf(stderr, "%d widget check(s) FAILED.\n", g_failures);
         return EXIT_FAILURE;

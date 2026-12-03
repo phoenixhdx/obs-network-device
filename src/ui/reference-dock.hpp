@@ -1,17 +1,25 @@
 #pragma once
 
 #include "core/device-types.hpp"
+#include "facetrack/face-settings.hpp"
+#include "facetrack/face-track-session.hpp"
+#include "facetrack/face-worker.hpp"
 #include "onvif/onvif-client.hpp"
 #include "refcam/fov-model.hpp"
 #include "refcam/mapping-model.hpp"
 #include "refcam/reference-store.hpp"
 #include "ui/obs-source-helpers.hpp"
 
+#include <QElapsedTimer>
+#include <QImage>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
+
+#include <map>
+#include <memory>
 
 class QButtonGroup;
 class QCheckBox;
@@ -20,6 +28,8 @@ class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QSlider;
+class QVBoxLayout;
+class QKeyEvent;
 
 namespace netdev {
 
@@ -38,10 +48,13 @@ public:
 
     // Hotkeys "Reference camera: select PTZ n" (0-based index).
     void selectPtzIndex(int index);
+    // Hotkey / Esc: stop every face tracking of this dock.
+    void stopAllFaceTracking();
 
 protected:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private:
     struct PtzRuntime {
@@ -84,6 +97,51 @@ private:
     double depthBlend() const;
     ReferenceCameraConfig *currentRef();
 
+    // Face selection + tracking (reference-dock-face.cpp) -----------------------------------
+    struct FaceSessionRt {
+        std::unique_ptr<facetrack::FaceTrackSession> session;
+        QString key;
+        QString name;
+        QString color;
+        int channel = 1;
+        bool frameInFlight = false;
+        bool poseInFlight = false;
+        double lastFrameReq = -1e9;
+        double lastPoseReq = -1e9;
+        uint64_t seq = 0;
+        double ptzAspect = 16.0 / 9.0;
+        bool wasOnProgram = false;
+    };
+    void setupFaceUi(QVBoxLayout *root);
+    void loadFaceSettings();
+    void saveFaceSettings();
+    void createFaceWorker();
+    facetrack::FaceEngineConfig faceEngineConfig() const;
+    double now() const;
+    PtzRuntime *ptzByKey(const QString &key);
+    int selectedPtzIndex() const;
+    void onFaceTimer();
+    void onFaceResult(const facetrack::FaceJobResult &r);
+    void onReferenceImageForFaces(const QImage &img);
+    void submitReferenceJob(const QImage &img, bool embeddings, double probeU, double probeV);
+    void grabPtzFrame(FaceSessionRt &fs);
+    void pollPtzPose(FaceSessionRt &fs);
+    void sendDrive(FaceSessionRt &fs, const facetrack::DriveCommand &c);
+    void onHoldStarted(double u, double v);
+    void onHoldMoved(double u, double v);
+    void onHoldReleased(double u, double v, Qt::KeyboardModifiers mods);
+    void onHoldCancelled();
+    int faceUnder(double u, double v) const;
+    void startTrackingFromHold(Qt::KeyboardModifiers mods);
+    bool stopFaceTracking(const QString &key, bool sendStop = true);
+    void onFramingChosen(facetrack::FramingMode mode);
+    void onFaceSettings();
+    void refreshFaceSessionsAfterRebuild();
+    void applyProgramToFaceSessions();
+    void refreshFaceOverlay();
+    QString faceStateText(const facetrack::FaceTrackSession &s) const;
+    FaceSessionRt *displayedFaceSession();
+
     ReferenceStore m_store;
     OnvifClient m_client;
     QVector<ReferenceCameraConfig> m_refs;
@@ -110,6 +168,36 @@ private:
     QSlider *m_depthSlider = nullptr;
     ReferenceViewWidget *m_view = nullptr;
     QLabel *m_status = nullptr;
+
+    // Face tracking state
+    FaceTrackingSettings m_faceSettings;
+    QString m_faceSettingsPath;
+    QString m_bundledDetector;
+    QString m_bundledRecognizer;
+    std::unique_ptr<facetrack::FaceWorker> m_faceWorker;
+    QElapsedTimer m_clock;
+    QTimer m_faceTimer;
+    std::map<QString, FaceSessionRt> m_faceSessions; // by PTZ camera key
+    int m_nextFaceChannel = 1;
+    std::vector<facetrack::FaceObservation> m_refFaces;
+    double m_refFacesTime = -1e9;
+    double m_refAspect = 16.0 / 9.0;
+    bool m_refJobInFlight = false;
+    double m_lastRefJob = -1e9;
+    uint64_t m_refSeq = 0;
+    QImage m_lastRefImage;
+    bool m_holdActive = false;
+    double m_holdU = 0.0, m_holdV = 0.0;
+    int m_holdFaceIdx = -1;
+    bool m_startPending = false;
+    Qt::KeyboardModifiers m_pendingMods;
+    double m_pendingSince = 0.0;
+    QString m_displayedPtzKey;
+    QWidget *m_faceBar = nullptr;
+    QButtonGroup *m_framingGroup = nullptr;
+    QPushButton *m_stopTrackBtn = nullptr;
+    QPushButton *m_faceSettingsBtn = nullptr;
+    ReferenceViewWidget *m_ptzView = nullptr;
 };
 
 } // namespace netdev
