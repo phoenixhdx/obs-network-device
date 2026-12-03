@@ -342,7 +342,9 @@ Settings are stored in `reference/face-tracking.json` (plugin config folder).
    └── LICENSE
    ```
 
-5. Abrí **OBS Studio**. Usa las librerías Qt6 y FFmpeg ya incluidas en OBS Studio (`32.0+` / `33.0+`) sin instalar runtimes adicionales.
+5. Abrí **OBS Studio**. Usa las librerías Qt6 y FFmpeg ya incluidas en OBS Studio (`32.0+` / `33.0+`).
+   - El instalador oficial de OBS ya trae el runtime de Visual C++. Si OBS se instaló desde el **ZIP**, puede faltar: instalá el [Visual C++ 2015-2022 x64](https://aka.ms/vs/17/release/vc_redist.x64.exe) (sin él OBS no carga el plugin).
+   - Con OBS en modo **portable** (`--portable`), los plugins de `C:\ProgramData\obs-studio\plugins` no se cargan: abrí OBS sin `--portable`.
 
 ---
 
