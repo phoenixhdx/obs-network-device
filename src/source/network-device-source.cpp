@@ -838,15 +838,15 @@ obs_properties_t *networkDeviceProperties(void *data)
     obs_properties_t *props = obs_properties_create();
     obs_properties_set_flags(props, OBS_PROPERTIES_DEFER_UPDATE);
 
-    obs_properties_add_button(props, kPropExplorer,
+    obs_properties_add_button2(props, kPropExplorer,
                               obs_module_text("NetworkDevice.ExplorerButton"),
-                              onOpenExplorerClicked);
-    obs_properties_add_button(props, kPropOpenPtz,
+                              onOpenExplorerClicked, data);
+    obs_properties_add_button2(props, kPropOpenPtz,
                               obs_module_text("NetworkDevice.OpenPtzButton"),
-                              onOpenPtzDockClicked);
-    obs_properties_add_button(props, kPropRefreshProfiles,
+                              onOpenPtzDockClicked, data);
+    obs_properties_add_button2(props, kPropRefreshProfiles,
                               obs_module_text("NetworkDevice.RefreshProfilesButton"),
-                              onRefreshProfilesClicked);
+                              onRefreshProfilesClicked, data);
 
     obs_properties_add_text(
         props, kPropInfoBanner,
@@ -940,9 +940,9 @@ obs_properties_t *networkDeviceProperties(void *data)
     obs_properties_add_text(props, kPropPtzServiceUrl,
                             obs_module_text("NetworkDevice.PtzServiceUrl"), OBS_TEXT_DEFAULT);
 
-    obs_properties_add_button(props, kPropReconnect,
+    obs_properties_add_button2(props, kPropReconnect,
                               obs_module_text("NetworkDevice.ReconnectButton"),
-                              onReconnectClicked);
+                              onReconnectClicked, data);
 
     if (self && self->source) {
         if (obs_data_t *curSettings = obs_source_get_settings(self->source)) {
