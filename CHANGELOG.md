@@ -2,7 +2,7 @@
 
 Todas las novedades relevantes de `obs-network-device` se documentan en este archivo.
 
-## [Unreleased]
+## [1.1.0-rc1] - 2026-12-03
 
 ### Agregado
 - **Cámara de referencia** (dock y menú *Herramientas* `Cámara de referencia (PTZ)`): cualquier fuente de video de OBS (USB/V4L2/DirectShow, otra cámara de red, RTSP/SRT, NDI, multimedia) como vista fija; clic = centrar la PTZ elegida en ese punto, arrastrar un cuadro = centrar + zoom para que el cuadro llene la vista; contorno de color con la vista actual de cada PTZ asociada.
