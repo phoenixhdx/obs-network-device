@@ -89,6 +89,12 @@ void PanoramaViewWidget::setMaxOpticalZoom(double maxOpticalZoom)
     update();
 }
 
+void PanoramaViewWidget::setFovModel(const refcam::FovModel &model)
+{
+    m_fov = model;
+    update();
+}
+
 QRectF PanoramaViewWidget::computeImageRect() const
 {
     if (m_image.isNull() || m_image.width() <= 0 || m_image.height() <= 0) {
@@ -255,10 +261,10 @@ void PanoramaViewWidget::paintEvent(QPaintEvent *event)
             const double scaleY = imgRect.height() / static_cast<double>(std::max(1, m_meta.height));
             const double baseW = m_meta.tiles.isEmpty() ? 160.0 : m_meta.tiles.first().tileW;
             const double baseH = m_meta.tiles.isEmpty() ? 90.0 : m_meta.tiles.first().tileH;
-            const double zoomFactor = PanoramaMapper::zoomToMagnification(
-                m_currentPos.zoom, m_meta.scanZoom, m_maxOpticalZoom);
-            const double fovW = std::max(14.0, (baseW * scaleX) / zoomFactor);
-            const double fovH = std::max(10.0, (baseH * scaleY) / zoomFactor);
+            const double viewScale = PanoramaMapper::viewScaleAtZoom(
+                m_meta, m_currentPos.zoom, m_maxOpticalZoom, m_fov.isValid() ? &m_fov : nullptr);
+            const double fovW = std::max(14.0, baseW * scaleX * viewScale);
+            const double fovH = std::max(10.0, baseH * scaleY * viewScale);
 
             const QRectF fovRect(cPt.x() - 0.5 * fovW, cPt.y() - 0.5 * fovH, fovW, fovH);
             p.setBrush(Qt::NoBrush);
@@ -286,15 +292,16 @@ void PanoramaViewWidget::paintEvent(QPaintEvent *event)
 
         const QRectF imgBox = widgetBoxToImage(imgRect, wBox);
         double pan = 0.0, tilt = 0.0, zoom = 0.0;
-        if (PanoramaMapper::rectToPanTiltZoom(m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom)) {
+        if (PanoramaMapper::rectToPanTiltZoom(m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom,
+                                              m_fov.isValid() ? &m_fov : nullptr)) {
             const double scaleX = imgRect.width() / static_cast<double>(std::max(1, m_meta.width));
             const double scaleY = imgRect.height() / static_cast<double>(std::max(1, m_meta.height));
             const double baseW = m_meta.tiles.isEmpty() ? 160.0 : m_meta.tiles.first().tileW;
             const double baseH = m_meta.tiles.isEmpty() ? 90.0 : m_meta.tiles.first().tileH;
-            const double zoomFactor =
-                PanoramaMapper::zoomToMagnification(zoom, m_meta.scanZoom, m_maxOpticalZoom);
-            const double fovW = std::max(14.0, (baseW * scaleX) / zoomFactor);
-            const double fovH = std::max(10.0, (baseH * scaleY) / zoomFactor);
+            const double viewScale = PanoramaMapper::viewScaleAtZoom(m_meta, zoom, m_maxOpticalZoom,
+                                                                     m_fov.isValid() ? &m_fov : nullptr);
+            const double fovW = std::max(14.0, baseW * scaleX * viewScale);
+            const double fovH = std::max(10.0, baseH * scaleY * viewScale);
             const QRectF previewFov(ctr.x() - 0.5 * fovW, ctr.y() - 0.5 * fovH, fovW, fovH);
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(QColor(56, 189, 248, 200), 1.4, Qt::DotLine));
@@ -418,9 +425,10 @@ void PanoramaViewWidget::mouseMoveEvent(QMouseEvent *event)
                 widgetBoxToImage(imgRect, QRectF(m_dragStartWidget, m_dragCurrentWidget));
             double pan = 0.0, tilt = 0.0, zoom = 0.0;
             if (PanoramaMapper::rectToPanTiltZoom(
-                    m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom)) {
-                const double mag = PanoramaMapper::zoomToMagnification(
-                    zoom, m_meta.scanZoom, m_maxOpticalZoom);
+                    m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom, m_fov.isValid() ? &m_fov : nullptr)) {
+                const double mag = 1.0 / std::max(1e-6, PanoramaMapper::viewScaleAtZoom(
+                                                            m_meta, zoom, m_maxOpticalZoom,
+                                                            m_fov.isValid() ? &m_fov : nullptr));
                 QToolTip::showText(
                     event->globalPosition().toPoint(),
                     QStringLiteral("Encuadrar cuadro -> Pan: %1  Tilt: %2  Zoom: %3 (%4x)")
@@ -507,7 +515,7 @@ void PanoramaViewWidget::mouseReleaseEvent(QMouseEvent *event)
                 widgetBoxToImage(imgRect, QRectF(m_dragStartWidget, endPt));
             double pan = 0.0, tilt = 0.0, zoom = 0.0;
             if (PanoramaMapper::rectToPanTiltZoom(
-                    m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom)) {
+                    m_meta, imgBox, pan, tilt, zoom, m_maxOpticalZoom, m_fov.isValid() ? &m_fov : nullptr)) {
                 m_targetPan = pan;
                 m_targetTilt = tilt;
                 m_hasTarget = true;

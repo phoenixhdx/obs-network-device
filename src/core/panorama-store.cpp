@@ -66,6 +66,16 @@ QJsonObject panoramaMetaToJson(const PanoramaMeta &m)
     o.insert(QStringLiteral("rows"), m.rows);
     o.insert(QStringLiteral("invertPan"), m.invertPan);
     o.insert(QStringLiteral("invertTilt"), m.invertTilt);
+    o.insert(QStringLiteral("panGain"), m.panGain);
+    o.insert(QStringLiteral("tiltGain"), m.tiltGain);
+    o.insert(QStringLiteral("scaleSource"), m.scaleSource);
+    o.insert(QStringLiteral("tiltRadPerUnit"), m.tiltRadPerUnit);
+    o.insert(QStringLiteral("tiltHorizon"), m.tiltHorizon);
+    QJsonArray rowGains;
+    for (double g : m.rowPanGains) {
+        rowGains.append(g);
+    }
+    o.insert(QStringLiteral("rowPanGains"), rowGains);
     o.insert(QStringLiteral("capturedAtIso"), m.capturedAtIso);
 
     QJsonArray arr;
@@ -91,6 +101,14 @@ PanoramaMeta panoramaMetaFromJson(const QJsonObject &o)
     m.rows = o.value(QStringLiteral("rows")).toInt();
     m.invertPan = o.value(QStringLiteral("invertPan")).toBool(false);
     m.invertTilt = o.value(QStringLiteral("invertTilt")).toBool(false);
+    m.panGain = o.value(QStringLiteral("panGain")).toDouble(0.0);
+    m.tiltGain = o.value(QStringLiteral("tiltGain")).toDouble(0.0);
+    m.scaleSource = o.value(QStringLiteral("scaleSource")).toString();
+    m.tiltRadPerUnit = o.value(QStringLiteral("tiltRadPerUnit")).toDouble(0.0);
+    m.tiltHorizon = o.value(QStringLiteral("tiltHorizon")).toDouble(0.0);
+    for (const QJsonValue &g : o.value(QStringLiteral("rowPanGains")).toArray()) {
+        m.rowPanGains.push_back(g.toDouble());
+    }
     m.capturedAtIso = o.value(QStringLiteral("capturedAtIso")).toString();
 
     const QJsonArray arr = o.value(QStringLiteral("tiles")).toArray();

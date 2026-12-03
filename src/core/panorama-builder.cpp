@@ -19,6 +19,14 @@ constexpr int kMaxRefineShiftPx = 12;
 constexpr double kDefaultStepRatio = 0.72;
 constexpr double kMinStepRatio = 0.06;
 constexpr double kMaxStepRatio = 0.95;
+// A pair registration is trusted only if the overlapping areas really look alike
+// (zero-mean normalized cross-correlation). The mean-absolute-difference threshold alone
+// accepted look-alike texture of tiles that do not overlap at all, which compressed the
+// layout and made clicks land off target.
+constexpr double kMinPairZncc = 0.55;
+// With a measured FOV, a match whose step differs more than this from the geometry is
+// rejected.
+constexpr double kMaxStepDeviation = 0.15;
 
 struct GrayImage {
     int width = 0;
@@ -69,7 +77,38 @@ struct PairMatch {
     bool confident = false;
     double stepFull = 0.0;
     double crossShiftFull = 0.0;
+    double zncc = 0.0;
 };
+
+// ZNCC between two equally sized windows given as (image, x0, y0).
+double windowZncc(const GrayImage &a, int ax, int ay, const GrayImage &b, int bx, int by, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return 0.0;
+    }
+    double sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *ra = &a.data[static_cast<size_t>(ay + y) * static_cast<size_t>(a.width) + static_cast<size_t>(ax)];
+        const uint8_t *rb = &b.data[static_cast<size_t>(by + y) * static_cast<size_t>(b.width) + static_cast<size_t>(bx)];
+        for (int x = 0; x < w; ++x) {
+            const double va = ra[x];
+            const double vb = rb[x];
+            sa += va;
+            sb += vb;
+            saa += va * va;
+            sbb += vb * vb;
+            sab += va * vb;
+        }
+    }
+    const double n = static_cast<double>(w) * static_cast<double>(h);
+    const double cov = sab - sa * sb / n;
+    const double va = saa - sa * sa / n;
+    const double vb = sbb - sb * sb / n;
+    if (va <= 1e-9 || vb <= 1e-9) {
+        return 0.0;
+    }
+    return cov / std::sqrt(va * vb);
+}
 
 PairMatch estimateHorizontalPair(const GrayImage &left, const GrayImage &right, int fullTileW)
 {
@@ -124,8 +163,11 @@ PairMatch estimateHorizontalPair(const GrayImage &left, const GrayImage &right, 
     }
 
     if (bestScore < 42.0) {
+        const int yStart = std::max(0, bestDy);
+        const int yEnd = std::min(h, h + bestDy);
+        res.zncc = windowZncc(left, w - bestOv, yStart, right, 0, yStart - bestDy, bestOv, yEnd - yStart);
         const double scale = static_cast<double>(fullTileW) / static_cast<double>(w);
-        res.confident = true;
+        res.confident = res.zncc >= kMinPairZncc;
         res.stepFull = static_cast<double>(w - bestOv) * scale;
         res.crossShiftFull = static_cast<double>(bestDy) * scale;
     }
@@ -185,8 +227,11 @@ PairMatch estimateVerticalPair(const GrayImage &top, const GrayImage &bottom, in
     }
 
     if (bestScore < 42.0) {
+        const int xStart = std::max(0, bestDx);
+        const int xEnd = std::min(w, w + bestDx);
+        res.zncc = windowZncc(top, xStart, h - bestOv, bottom, xStart - bestDx, 0, xEnd - xStart, bestOv);
         const double scale = static_cast<double>(fullTileH) / static_cast<double>(h);
-        res.confident = true;
+        res.confident = res.zncc >= kMinPairZncc;
         res.stepFull = static_cast<double>(h - bestOv) * scale;
         res.crossShiftFull = static_cast<double>(bestDx) * scale;
     }
@@ -287,6 +332,107 @@ double safeFraction(double val, double a, double b, double minClamp, double maxC
         return 0.0;
     }
     return std::clamp((val - a) / d, minClamp, maxClamp);
+}
+
+// ---------------------------------------------------------------------------
+// Measured-scale mapping: each click is converted with the camera model of the tile that
+// is displayed under the cursor (nearest tile center), instead of interpolating between
+// tile centers with a scale taken from the stitching layout.
+// ---------------------------------------------------------------------------
+
+bool hasMeasuredScale(const PanoramaMeta &m)
+{
+    return std::abs(m.panGain) > 1e-6 && std::abs(m.tiltGain) > 1e-6 && !m.tiles.isEmpty() &&
+           m.tiles.first().tileW > 0.0 && m.tiles.first().tileH > 0.0;
+}
+
+double rowPanGainAbs(const PanoramaMeta &m, int row)
+{
+    if (row >= 0 && row < m.rowPanGains.size() && std::abs(m.rowPanGains.at(row)) > 1e-6) {
+        return std::abs(m.rowPanGains.at(row));
+    }
+    return std::abs(m.panGain);
+}
+
+struct SphereModel {
+    bool valid = false;
+    double sp = 1.0, st = 1.0; // +pan turns towards image right / +tilt towards image top
+    double fw = 1.0, fh = 1.0; // focal length in tile widths / heights
+    double kp = 0.0, kt = 0.0; // radians per pan / tilt unit
+    double t0 = 0.0;           // tilt of the horizon
+};
+
+SphereModel sphereModel(const PanoramaMeta &m)
+{
+    SphereModel s;
+    s.sp = m.panGain < 0.0 ? 1.0 : -1.0;
+    s.st = m.tiltGain > 0.0 ? 1.0 : -1.0;
+    if (!(m.tiltRadPerUnit > 1e-6)) {
+        return s;
+    }
+    const double aspect = m.tiles.first().tileH / m.tiles.first().tileW;
+    s.kt = m.tiltRadPerUnit;
+    s.t0 = m.tiltHorizon;
+    s.fh = std::abs(m.tiltGain) / s.kt;
+    s.fw = s.fh * aspect;
+    double gHorizon = std::abs(m.panGain);
+    for (double g : m.rowPanGains) {
+        gHorizon = std::max(gHorizon, std::abs(g));
+    }
+    s.kp = gHorizon / s.fw;
+    s.valid = s.fw > 1e-6 && s.fh > 1e-6 && s.kp > 1e-9;
+    return s;
+}
+
+void tileOffsetToPanTilt(const PanoramaMeta &m, const SphereModel &sm, const PanoramaTileMeta &t, double fx, double fy,
+                         double &pan, double &tilt)
+{
+    if (sm.valid) {
+        const double xc = fx / sm.fw;
+        const double yc = -fy / sm.fh;
+        const double phi = sm.sp * sm.kp * t.pan;
+        const double eps = sm.st * sm.kt * (t.tilt - sm.t0);
+        // pitch(eps) then yaw(phi)
+        const double y1 = yc * std::cos(eps) + std::sin(eps);
+        const double z1 = -yc * std::sin(eps) + std::cos(eps);
+        const double wx = xc * std::cos(phi) + z1 * std::sin(phi);
+        const double wz = -xc * std::sin(phi) + z1 * std::cos(phi);
+        pan = std::atan2(wx, wz) / (sm.sp * sm.kp);
+        tilt = sm.t0 + std::atan2(y1, std::hypot(wx, wz)) / (sm.st * sm.kt);
+        return;
+    }
+    const double gx = (m.panGain < 0.0 ? -1.0 : 1.0) * rowPanGainAbs(m, t.row);
+    pan = t.pan - fx / gx;
+    tilt = t.tilt - fy / m.tiltGain;
+}
+
+bool panTiltToTileOffset(const PanoramaMeta &m, const SphereModel &sm, const PanoramaTileMeta &t, double pan,
+                         double tilt, double &fx, double &fy)
+{
+    if (sm.valid) {
+        const double phi = sm.sp * sm.kp * pan;
+        const double eps = sm.st * sm.kt * (tilt - sm.t0);
+        const double dx = std::cos(eps) * std::sin(phi);
+        const double dy = std::sin(eps);
+        const double dz = std::cos(eps) * std::cos(phi);
+        const double phiT = sm.sp * sm.kp * t.pan;
+        const double epsT = sm.st * sm.kt * (t.tilt - sm.t0);
+        // inverse yaw, then inverse pitch
+        const double x1 = dx * std::cos(phiT) - dz * std::sin(phiT);
+        const double z1 = dx * std::sin(phiT) + dz * std::cos(phiT);
+        const double yc = dy * std::cos(epsT) - z1 * std::sin(epsT);
+        const double zc = dy * std::sin(epsT) + z1 * std::cos(epsT);
+        if (zc <= 1e-6) {
+            return false;
+        }
+        fx = (x1 / zc) * sm.fw;
+        fy = -(yc / zc) * sm.fh;
+        return true;
+    }
+    const double gx = (m.panGain < 0.0 ? -1.0 : 1.0) * rowPanGainAbs(m, t.row);
+    fx = -(pan - t.pan) * gx;
+    fy = -(tilt - t.tilt) * m.tiltGain;
+    return true;
 }
 
 } // namespace
@@ -402,6 +548,67 @@ PanoramaBuildResult PanoramaBuilder::build(const QVector<CapturedTile> &tiles,
         }
     }
 
+    // Known image motion per ONVIF unit (measured field of view): reject registrations that
+    // disagree with the geometry, and lay tiles out from their real pan/tilt.
+    const double gainX = std::abs(settings.panGain);
+    const double gainY = std::abs(settings.tiltGain);
+    const bool geoX = gainX > 1e-6;
+    const bool geoY = gainY > 1e-6;
+    QVector<double> rowGains;
+    RowGainFit rowFit;
+    if (geoX && !settings.rowPanGains.isEmpty()) {
+        QVector<double> rowTilts(rows, 0.0);
+        for (int r = 0; r < rows; ++r) {
+            double sum = 0.0;
+            for (int c = 0; c < cols; ++c) {
+                sum += grid[r * cols + c].tilt;
+            }
+            rowTilts[r] = sum / cols;
+        }
+        QVector<double> measured = settings.rowPanGains;
+        measured.resize(rows);
+        rowFit = completeRowPanGains(measured, rowTilts, gainX);
+        rowGains = rowFit.gains;
+    }
+    const auto rowGainX = [&](int r) {
+        if (r >= 0 && r < rowGains.size() && std::abs(rowGains.at(r)) > 1e-6) {
+            return std::abs(rowGains.at(r));
+        }
+        return gainX;
+    };
+    if (geoX) {
+        hSteps.clear();
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c + 1 < cols; ++c) {
+                PairMatch &m = hMatches[static_cast<size_t>(r * cols + c)];
+                const double expected =
+                    rowGainX(r) * std::abs(grid[r * cols + c + 1].pan - grid[r * cols + c].pan) * tileW;
+                if (m.confident && std::abs(m.stepFull - expected) > kMaxStepDeviation * expected + 2.0) {
+                    m.confident = false;
+                }
+                if (m.confident) {
+                    hSteps.push_back(m.stepFull);
+                }
+            }
+        }
+    }
+    if (geoY) {
+        vSteps.clear();
+        for (int r = 0; r + 1 < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                PairMatch &m = vMatches[static_cast<size_t>(r * cols + c)];
+                const double expected =
+                    gainY * std::abs(grid[(r + 1) * cols + c].tilt - grid[r * cols + c].tilt) * tileH;
+                if (m.confident && std::abs(m.stepFull - expected) > kMaxStepDeviation * expected + 2.0) {
+                    m.confident = false;
+                }
+                if (m.confident) {
+                    vSteps.push_back(m.stepFull);
+                }
+            }
+        }
+    }
+
     const double stepX = std::clamp(
         medianValue(hSteps, tileW * kDefaultStepRatio),
         tileW * kMinStepRatio, tileW * kMaxStepRatio);
@@ -409,11 +616,15 @@ PanoramaBuildResult PanoramaBuilder::build(const QVector<CapturedTile> &tiles,
         medianValue(vSteps, tileH * kDefaultStepRatio),
         tileH * kMinStepRatio, tileH * kMaxStepRatio);
 
+    const double dirX = settings.invertPan ? -1.0 : 1.0;
+    const double dirY = settings.invertTilt ? -1.0 : 1.0;
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             Slot &s = grid[r * cols + c];
-            s.x = static_cast<double>(c) * stepX;
-            s.y = static_cast<double>(r) * stepY;
+            // Geometric layout may leave gaps between tiles that do not overlap: that is
+            // the truth, and it keeps pixel <-> pan/tilt exact.
+            s.x = geoX ? dirX * rowGainX(r) * s.pan * tileW : static_cast<double>(c) * stepX;
+            s.y = geoY ? -dirY * gainY * s.tilt * tileH : static_cast<double>(r) * stepY;
         }
     }
 
@@ -421,8 +632,10 @@ PanoramaBuildResult PanoramaBuilder::build(const QVector<CapturedTile> &tiles,
     for (int iter = 0; iter < 2; ++iter) {
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-                const double baseX = static_cast<double>(c) * stepX;
-                const double baseY = static_cast<double>(r) * stepY;
+                const double baseX = geoX ? dirX * rowGainX(r) * grid[r * cols + c].pan * tileW
+                                          : static_cast<double>(c) * stepX;
+                const double baseY = geoY ? -dirY * gainY * grid[r * cols + c].tilt * tileH
+                                          : static_cast<double>(r) * stepY;
                 double targetX = 0.0;
                 double targetY = 0.0;
                 int weightSum = 0;
@@ -519,6 +732,20 @@ PanoramaBuildResult PanoramaBuilder::build(const QVector<CapturedTile> &tiles,
     out.meta.scanZoom = settings.scanZoom;
     out.meta.invertPan = settings.invertPan;
     out.meta.invertTilt = settings.invertTilt;
+    out.meta.panGain = settings.panGain;
+    out.meta.tiltGain = settings.tiltGain;
+    out.meta.rowPanGains = rowGains;
+    if (geoX && geoY && rowFit.radPerTiltUnit > 0.0) {
+        out.meta.tiltRadPerUnit = rowFit.radPerTiltUnit;
+        out.meta.tiltHorizon = rowFit.horizonTilt;
+    }
+    if (geoX && geoY) {
+        out.meta.scaleSource = QStringLiteral("measured");
+    } else if ((cols < 2 || !hSteps.empty()) && (rows < 2 || !vSteps.empty())) {
+        out.meta.scaleSource = QStringLiteral("registration");
+    } else {
+        out.meta.scaleSource = QStringLiteral("assumed");
+    }
     out.meta.capturedAtIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     out.meta.tiles.reserve(cols * rows);
 
@@ -611,12 +838,86 @@ PanoramaBuildResult PanoramaBuilder::build(const QVector<CapturedTile> &tiles,
     return out;
 }
 
+PanoramaBuilder::RowGainFit PanoramaBuilder::completeRowPanGains(const QVector<double> &gains,
+                                                                 const QVector<double> &rowTilts,
+                                                                 double fallbackGain)
+{
+    RowGainFit fit;
+    QVector<double> out(rowTilts.size(), 0.0);
+    int best = -1;
+    int measured = 0;
+    for (int r = 0; r < rowTilts.size(); ++r) {
+        const double g = (r < gains.size()) ? std::abs(gains.at(r)) : 0.0;
+        out[r] = g;
+        if (g > 1e-6) {
+            ++measured;
+            if (best < 0 || g > out[best]) {
+                best = r;
+            }
+        }
+    }
+    double k = 0.0;
+    if (measured >= 2) {
+        double sum = 0.0;
+        int n = 0;
+        for (int r = 0; r < rowTilts.size(); ++r) {
+            if (r == best || out[r] <= 1e-6) {
+                continue;
+            }
+            const double dt = std::abs(rowTilts.at(r) - rowTilts.at(best));
+            const double ratio = std::clamp(out[r] / out[best], 0.05, 1.0);
+            if (dt > 1e-3) {
+                sum += std::acos(ratio) / dt;
+                ++n;
+            }
+        }
+        k = n ? sum / n : 0.0;
+    }
+    for (int r = 0; r < rowTilts.size(); ++r) {
+        if (out[r] > 1e-6) {
+            continue;
+        }
+        if (best >= 0 && k > 0.0) {
+            out[r] = out[best] * std::max(0.05, std::cos(k * (rowTilts.at(r) - rowTilts.at(best))));
+        } else {
+            out[r] = std::abs(fallbackGain);
+        }
+    }
+    fit.gains = out;
+    fit.radPerTiltUnit = k;
+    fit.horizonTilt = best >= 0 ? rowTilts.at(best) : 0.0;
+    return fit;
+}
+
 bool PanoramaMapper::pixelToPanTilt(const PanoramaMeta &meta,
                                     double px,
                                     double py,
                                     double &panOut,
                                     double &tiltOut)
 {
+    if (hasMeasuredScale(meta)) {
+        const SphereModel sm = sphereModel(meta);
+        const PanoramaTileMeta *best = nullptr;
+        double bestD = 1e300;
+        for (const PanoramaTileMeta &t : meta.tiles) {
+            const double d = std::hypot((px - t.centerX) / t.tileW, (py - t.centerY) / t.tileH);
+            if (d < bestD) {
+                bestD = d;
+                best = &t;
+            }
+        }
+        if (!best) {
+            return false;
+        }
+        tileOffsetToPanTilt(meta, sm, *best, (px - best->centerX) / best->tileW, (py - best->centerY) / best->tileH,
+                            panOut, tiltOut);
+        panOut = std::clamp(panOut, std::min(-1.0, std::min(meta.panMin, meta.panMax)),
+                            std::max(1.0, std::max(meta.panMin, meta.panMax)));
+        tiltOut = std::clamp(tiltOut, std::min(-1.0, std::min(meta.tiltMin, meta.tiltMax)),
+                             std::max(1.0, std::max(meta.tiltMin, meta.tiltMax)));
+        return std::isfinite(panOut) && std::isfinite(tiltOut);
+    }
+
     QVector<const PanoramaTileMeta *> grid;
     if (!buildLookupGrid(meta, grid)) {
         return false;
@@ -737,6 +1038,31 @@ bool PanoramaMapper::panTiltToPixel(const PanoramaMeta &meta,
                                     double &pxOut,
                                     double &pyOut)
 {
+    if (hasMeasuredScale(meta)) {
+        const SphereModel sm = sphereModel(meta);
+        const PanoramaTileMeta *best = nullptr;
+        double bestD = 1e300, bfx = 0.0, bfy = 0.0;
+        for (const PanoramaTileMeta &t : meta.tiles) {
+            double fx = 0.0, fy = 0.0;
+            if (!panTiltToTileOffset(meta, sm, t, pan, tilt, fx, fy)) {
+                continue;
+            }
+            const double d = std::hypot(fx, fy);
+            if (d < bestD) {
+                bestD = d;
+                best = &t;
+                bfx = fx;
+                bfy = fy;
+            }
+        }
+        if (!best) {
+            return false;
+        }
+        pxOut = std::clamp(best->centerX + bfx * best->tileW, 0.0, static_cast<double>(meta.width));
+        pyOut = std::clamp(best->centerY + bfy * best->tileH, 0.0, static_cast<double>(meta.height));
+        return true;
+    }
+
     QVector<const PanoramaTileMeta *> grid;
     if (!buildLookupGrid(meta, grid)) {
         return false;
@@ -860,6 +1186,16 @@ bool PanoramaMapper::panTiltToPixel(const PanoramaMeta &meta,
     return true;
 }
 
+double PanoramaMapper::viewScaleAtZoom(const PanoramaMeta &meta, double zoom, double maxOpticalZoom,
+                                        const refcam::FovModel *fov)
+{
+    if (fov && fov->isValid()) {
+        const double base = fov->hfovUnits(meta.scanZoom);
+        return base > 1e-9 ? fov->hfovUnits(zoom) / base : 1.0;
+    }
+    return 1.0 / zoomToMagnification(zoom, meta.scanZoom, maxOpticalZoom);
+}
+
 double PanoramaMapper::zoomToMagnification(double zoom, double scanZoom, double maxOpticalZoom)
 {
     const double maxOpt = std::clamp(maxOpticalZoom, 2.0, 60.0);
@@ -873,7 +1209,8 @@ bool PanoramaMapper::rectToPanTiltZoom(const PanoramaMeta &meta,
                                        double &panOut,
                                        double &tiltOut,
                                        double &zoomOut,
-                                       double maxOpticalZoom)
+                                       double maxOpticalZoom,
+                                       const refcam::FovModel *fov)
 {
     if (!meta.isValid() || imageRectPx.width() <= 0.0 || imageRectPx.height() <= 0.0) {
         return false;
@@ -896,6 +1233,13 @@ bool PanoramaMapper::rectToPanTiltZoom(const PanoramaMeta &meta,
     }
     const double baseW = (tileCount > 0) ? (sumW / static_cast<double>(tileCount)) : 160.0;
     const double baseH = (tileCount > 0) ? (sumH / static_cast<double>(tileCount)) : 90.0;
+
+    if (fov && fov->isValid()) {
+        const double panSpan = imageRectPx.width() / std::max(1.0, baseW) * fov->hfovUnits(meta.scanZoom);
+        const double tiltSpan = imageRectPx.height() / std::max(1.0, baseH) * fov->vfovUnits(meta.scanZoom);
+        zoomOut = fov->zoomForSpan(panSpan, tiltSpan, 0.0, 1.0);
+        return true;
+    }
 
     const double magW = baseW / std::max(1.0, imageRectPx.width());
     const double magH = baseH / std::max(1.0, imageRectPx.height());

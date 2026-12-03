@@ -5,6 +5,8 @@
 #include "core/panorama-store.hpp"
 #include "input/joystick-controller.hpp"
 #include "onvif/onvif-client.hpp"
+#include "refcam/fov-model.hpp"
+#include "refcam/reference-store.hpp"
 
 #include <QElapsedTimer>
 #include <QImage>
@@ -107,6 +109,8 @@ private:
 
     OnvifClient m_client;
     PanoramaStore m_store;
+    ReferenceStore m_refStore;
+    refcam::FovModel m_activeFov;
     PanoramaScanner m_scanner;
     JoystickController m_joystick;
 

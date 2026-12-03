@@ -57,7 +57,7 @@ PtzPose FovCalibrator::poseFor(bool second) const
 PtzStep FovCalibrator::begin(const PtzPose &current)
 {
     m_start = current;
-    m_base = current;
+    m_base = m_p.useBasePose ? m_p.basePose : current;
     m_zoomIdx = 0;
     m_axis = 0;
     m_attempt = 0;

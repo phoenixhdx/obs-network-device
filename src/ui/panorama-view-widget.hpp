@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/device-types.hpp"
+#include "refcam/fov-model.hpp"
 
 #include <QImage>
 #include <QRectF>
@@ -23,6 +24,8 @@ public:
     void setTargetPosition(double pan, double tilt, bool active);
     void setTargetBox(const QRectF &imageRect, bool active);
     void setMaxOpticalZoom(double maxOpticalZoom);
+    // Measured PTZ field of view (optional): exact view rectangle and box-to-zoom.
+    void setFovModel(const refcam::FovModel &model);
 
     bool hasPanorama() const { return !m_image.isNull() && m_meta.isValid(); }
     const PanoramaMeta &panoramaMeta() const { return m_meta; }
@@ -67,6 +70,7 @@ private:
     QRectF m_targetBoxImage;
     bool m_hasTargetBox = false;
     double m_maxOpticalZoom = 12.0;
+    refcam::FovModel m_fov;
 
     bool m_dragging = false;
     bool m_dragMoved = false;

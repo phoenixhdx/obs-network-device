@@ -66,6 +66,9 @@ struct FovCalibrationParams {
     bool restoreStartPose = true;
     // false: measure only the pan gain (used to measure each panorama row's tilt).
     bool measureTilt = true;
+    // Measure around this pose instead of the camera's current one.
+    bool useBasePose = false;
+    PtzPose basePose;
 };
 
 class FovCalibrator : public PtzProcess {

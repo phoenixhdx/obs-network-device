@@ -10,7 +10,9 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileInfo>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -65,6 +67,7 @@ QIcon makeThumbnailIcon(const QImage &img)
 PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
     : QWidget(parent),
       m_store(storageBaseDir),
+      m_refStore(QFileInfo(storageBaseDir).dir().filePath(QStringLiteral("reference")), storageBaseDir),
       m_scanner(&m_client, this),
       m_joystick(this)
 {
@@ -534,6 +537,8 @@ void PtzDockWidget::loadCurrentCameraProfile()
     }
     m_activeProfile.deviceServiceUrl = cam.deviceServiceUrl;
     m_activeProfile.ptzServiceUrl = cam.ptzServiceUrl;
+    m_activeFov = refcam::FovModel();
+    m_refStore.loadFovModel(cam.cameraKey, cam.fallbackHostKey, m_activeFov);
 
     if (m_invertPanCheck && m_invertTiltCheck) {
         m_invertPanCheck->blockSignals(true);
@@ -597,6 +602,7 @@ void PtzDockWidget::syncPanoramaViews()
             return;
         }
         view->setMaxOpticalZoom(m_activeProfile.maxOpticalZoom);
+        view->setFovModel(m_activeFov);
         if (!m_activePanoramaImage.isNull() && m_activeProfile.panorama.isValid()) {
             view->setPanorama(m_activePanoramaImage, m_activeProfile.panorama);
         } else {
@@ -766,6 +772,7 @@ void PtzDockWidget::onCapturePanoramaClicked()
     m_scanPanel->setVisible(true);
     m_capturePanoBtn->setEnabled(false);
 
+    m_scanner.setKnownFovModel(m_activeFov);
     m_scanner.startScan(cam, scanCfg);
 }
 
@@ -804,13 +811,30 @@ void PtzDockWidget::onScanFinished(bool ok,
     m_activePanoramaImage = panorama;
     m_hasTarget = false;
     m_hasTargetBox = false;
+    // The scanner measures which way the image moves and fixes the axis directions itself.
+    m_activeProfile.invertPan = meta.invertPan;
+    m_activeProfile.invertTilt = meta.invertTilt;
+    if (m_invertPanCheck && m_invertTiltCheck) {
+        m_invertPanCheck->blockSignals(true);
+        m_invertTiltCheck->blockSignals(true);
+        m_invertPanCheck->setChecked(meta.invertPan);
+        m_invertTiltCheck->setChecked(meta.invertTilt);
+        m_invertPanCheck->blockSignals(false);
+        m_invertTiltCheck->blockSignals(false);
+    }
     if (!m_store.savePanorama(m_activeProfile, panorama, meta)) {
         m_statusLabel->setText(QStringLiteral("Panoramica creada, pero fallo el guardado en disco."));
+    } else if (meta.scaleSource == QStringLiteral("assumed")) {
+        m_statusLabel->setText(
+            QStringLiteral("Panoramica guardada, pero las fotos no se solapan y no se pudo medir el campo de "
+                           "vision: el clic sera aproximado. Usa mas columnas/filas o una zona con textura."));
     } else {
         m_statusLabel->setText(
-            QStringLiteral("Panoramica guardada (%1x%2 px).")
+            QStringLiteral("Panoramica guardada (%1x%2 px, escala %3).")
                 .arg(panorama.width())
-                .arg(panorama.height()));
+                .arg(panorama.height())
+                .arg(meta.scaleSource == QStringLiteral("measured") ? QStringLiteral("medida")
+                                                                     : QStringLiteral("por solapamiento")));
     }
     syncPanoramaViews();
     scheduleStatusRefresh();

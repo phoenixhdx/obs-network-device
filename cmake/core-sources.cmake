@@ -32,6 +32,13 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/refcam/ptz-selection.hpp
   ${NETDEV_ROOT}/src/refcam/ptz-selection.cpp
   ${NETDEV_ROOT}/src/refcam/view-geometry.hpp
+  # Reference camera: Qt-based glue (no libobs)
+  ${NETDEV_ROOT}/src/refcam/qimage-gray.hpp
+  ${NETDEV_ROOT}/src/refcam/qimage-gray.cpp
+  ${NETDEV_ROOT}/src/refcam/ptz-process-runner.hpp
+  ${NETDEV_ROOT}/src/refcam/ptz-process-runner.cpp
+  ${NETDEV_ROOT}/src/refcam/reference-store.hpp
+  ${NETDEV_ROOT}/src/refcam/reference-store.cpp
 )
 
 set(NETDEV_REFCAM_TEST_SOURCES

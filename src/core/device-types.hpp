@@ -99,6 +99,18 @@ struct PanoramaMeta {
     int rows = 0;
     bool invertPan = false;
     bool invertTilt = false;
+    // Measured image motion at scanZoom (fraction of the tile width/height per ONVIF unit,
+    // signed; 0 = unknown). When known the tiles are laid out from the real geometry.
+    double panGain = 0.0;
+    double tiltGain = 0.0;
+    QVector<double> rowPanGains;
+    // Spherical model recovered from the per-row gains (pan gain ~ cos(elevation)):
+    // radians per ONVIF tilt unit and the tilt value of the horizon. 0 = unknown.
+    double tiltRadPerUnit = 0.0;
+    double tiltHorizon = 0.0;
+    // How the pixel/pan-tilt scale was obtained: "measured" (FOV gains), "registration"
+    // (overlapping tiles matched) or "assumed" (no overlap and no FOV: aiming is approximate).
+    QString scaleSource;
     QString capturedAtIso;
     QVector<PanoramaTileMeta> tiles;
 
@@ -144,6 +156,19 @@ struct PanoramaScanSettings {
     int moveTimeoutMs = 3500;
     bool invertPan = false;
     bool invertTilt = false;
+    // Image motion per ONVIF unit at scanZoom (from the PTZ field-of-view calibration),
+    // 0 = unknown. See PanoramaMeta::panGain.
+    double panGain = 0.0;
+    double tiltGain = 0.0;
+    // Optional pan gain measured at each row's tilt (index = row). At high tilt a pan step
+    // moves the image less (cos(tilt)); 0 / missing entries fall back to panGain.
+    QVector<double> rowPanGains;
+    // Before scanning, measure the image motion per pan/tilt unit on the camera's own video
+    // (and the pan gain at each row's tilt) so the panorama scale is exact even when the
+    // tiles do not overlap.
+    bool measureScale = true;
+    // Extra wait before grabbing a tile from the OBS source (stream latency).
+    int videoLatencyMs = 600;
     FrameCaptureMode captureMode = FrameCaptureMode::AutoOnvifThenObs;
 };
 
