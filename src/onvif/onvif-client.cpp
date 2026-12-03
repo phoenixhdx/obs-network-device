@@ -142,6 +142,7 @@ QByteArray OnvifClient::buildSoapEnvelope(const QString &securityHeaderXml,
                           "xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\" "
                           "xmlns:tr2=\"http://www.onvif.org/ver20/media/wsdl\" "
                           "xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\" "
+                          "xmlns:timg=\"http://www.onvif.org/ver20/imaging/wsdl\" "
                           "xmlns:tt=\"http://www.onvif.org/ver10/schema\">")
                .arg(envelopeNs);
     if (!securityHeaderXml.isEmpty()) {
@@ -1038,6 +1039,255 @@ void OnvifClient::getPtzLimits(const QString &ptzUrl,
             const PtzLimits lim = parsePtzLimits(resp);
             cb(lim.hasLimits, lim, lim.hasLimits ? QString() : QStringLiteral("Sin rangos PTZ reportados."));
         });
+}
+
+// --- ONVIF Imaging: IR-cut filter ---
+
+void OnvifClient::probeIrCutFilter(const QString &deviceServiceUrl,
+                                   const QString &username,
+                                   const QString &password,
+                                   qint64 clockOffsetSecs,
+                                   IrCutCallback cb)
+{
+    if (!cb) {
+        return;
+    }
+    struct State {
+        IrCutInfo info;
+        QString mediaUrl;
+    };
+    auto st = QSharedPointer<State>::create();
+    QPointer<OnvifClient> self(this);
+
+    // 3) options + current settings
+    auto readImaging = [self, st, username, password, clockOffsetSecs, cb]() {
+        if (!self) {
+            return;
+        }
+        const QString tokenXml = OnvifAuth::escapeXml(st->info.videoSourceToken);
+        self->sendSoapRequest(
+            st->info.imagingUrl, QStringLiteral("http://www.onvif.org/ver20/imaging/wsdl/GetOptions"),
+            QStringLiteral("<timg:GetOptions><timg:VideoSourceToken>%1</timg:VideoSourceToken></timg:GetOptions>").arg(tokenXml),
+            username, password, clockOffsetSecs,
+            [self, st, tokenXml, username, password, clockOffsetSecs, cb](int status, const QByteArray &resp, const QString &err) {
+                if (!self) {
+                    return;
+                }
+                if (status >= 200 && status < 300 && err.isEmpty()) {
+                    st->info.modes = parseIrCutFilterModes(resp);
+                }
+                self->sendSoapRequest(
+                    st->info.imagingUrl, QStringLiteral("http://www.onvif.org/ver20/imaging/wsdl/GetImagingSettings"),
+                    QStringLiteral("<timg:GetImagingSettings><timg:VideoSourceToken>%1</timg:VideoSourceToken></timg:GetImagingSettings>")
+                        .arg(tokenXml),
+                    username, password, clockOffsetSecs,
+                    [st, cb](int st2, const QByteArray &resp2, const QString &err2) {
+                        const bool ok = st2 >= 200 && st2 < 300 && err2.isEmpty();
+                        if (ok) {
+                            st->info.currentMode = parseIrCutFilterMode(resp2);
+                        }
+                        if (st->info.modes.isEmpty() && !st->info.currentMode.isEmpty()) {
+                            // GetOptions not supported: assume the usual ON/OFF pair.
+                            st->info.modes = QStringList{QStringLiteral("ON"), QStringLiteral("OFF")};
+                        }
+                        cb(ok || !st->info.modes.isEmpty(), st->info,
+                           ok ? QString() : extractFaultMessage(resp2, st2, err2));
+                    });
+            });
+    };
+
+    // 2) video source token from the media service
+    auto readSources = [self, st, username, password, clockOffsetSecs, cb, readImaging]() {
+        if (!self) {
+            return;
+        }
+        if (st->mediaUrl.isEmpty()) {
+            cb(false, st->info, QStringLiteral("No media service"));
+            return;
+        }
+        self->sendSoapRequest(
+            st->mediaUrl, QStringLiteral("http://www.onvif.org/ver10/media/wsdl/GetVideoSources"),
+            QStringLiteral("<trt:GetVideoSources/>"), username, password, clockOffsetSecs,
+            [st, cb, readImaging](int status, const QByteArray &resp, const QString &err) {
+                const QStringList tokens = (status >= 200 && status < 300 && err.isEmpty())
+                                               ? parseVideoSourceTokens(resp)
+                                               : QStringList();
+                if (tokens.isEmpty()) {
+                    cb(false, st->info, extractFaultMessage(resp, status, err));
+                    return;
+                }
+                st->info.videoSourceToken = tokens.first();
+                readImaging();
+            });
+    };
+
+    // 1) service addresses (GetServices, falling back to GetCapabilities)
+    sendSoapRequest(
+        deviceServiceUrl, QStringLiteral("http://www.onvif.org/ver10/device/wsdl/GetServices"),
+        QStringLiteral("<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>"),
+        username, password, clockOffsetSecs,
+        [self, st, deviceServiceUrl, username, password, clockOffsetSecs, cb, readSources](
+            int status, const QByteArray &resp, const QString &err) {
+            if (!self) {
+                return;
+            }
+            if (status >= 200 && status < 300 && err.isEmpty()) {
+                st->info.imagingUrl = rewriteHostIfInvalid(parseImagingServiceUrl(resp), deviceServiceUrl);
+                st->mediaUrl = rewriteHostIfInvalid(parseMediaServiceUrlAny(resp), deviceServiceUrl);
+            }
+            if (!st->info.imagingUrl.isEmpty() && !st->mediaUrl.isEmpty()) {
+                readSources();
+                return;
+            }
+            self->sendSoapRequest(
+                deviceServiceUrl, QStringLiteral("http://www.onvif.org/ver10/device/wsdl/GetCapabilities"),
+                QStringLiteral("<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"),
+                username, password, clockOffsetSecs,
+                [st, deviceServiceUrl, cb, readSources](int st2, const QByteArray &resp2, const QString &err2) {
+                    if (st2 >= 200 && st2 < 300 && err2.isEmpty()) {
+                        if (st->info.imagingUrl.isEmpty()) {
+                            st->info.imagingUrl = rewriteHostIfInvalid(parseImagingServiceUrl(resp2), deviceServiceUrl);
+                        }
+                        if (st->mediaUrl.isEmpty()) {
+                            st->mediaUrl = rewriteHostIfInvalid(parseMediaServiceUrlAny(resp2), deviceServiceUrl);
+                        }
+                    }
+                    if (st->info.imagingUrl.isEmpty()) {
+                        cb(false, st->info, QStringLiteral("The camera does not expose an ONVIF Imaging service"));
+                        return;
+                    }
+                    readSources();
+                });
+        });
+}
+
+QString OnvifClient::buildSetIrCutFilterBody(const QString &videoSourceToken, const QString &mode)
+{
+    return QStringLiteral("<timg:SetImagingSettings>"
+                          "<timg:VideoSourceToken>%1</timg:VideoSourceToken>"
+                          "<timg:ImagingSettings><tt:IrCutFilter>%2</tt:IrCutFilter></timg:ImagingSettings>"
+                          "<timg:ForcePersistence>false</timg:ForcePersistence>"
+                          "</timg:SetImagingSettings>")
+        .arg(OnvifAuth::escapeXml(videoSourceToken), OnvifAuth::escapeXml(mode.trimmed().toUpper()));
+}
+
+void OnvifClient::setIrCutFilter(const IrCutInfo &info,
+                                 const QString &mode,
+                                 const QString &username,
+                                 const QString &password,
+                                 qint64 clockOffsetSecs,
+                                 StatusCallback cb)
+{
+    if (info.imagingUrl.isEmpty() || info.videoSourceToken.isEmpty()) {
+        if (cb) {
+            cb(false, QStringLiteral("Imaging service not available"));
+        }
+        return;
+    }
+    sendSoapRequest(info.imagingUrl, QStringLiteral("http://www.onvif.org/ver20/imaging/wsdl/SetImagingSettings"),
+                    buildSetIrCutFilterBody(info.videoSourceToken, mode), username, password, clockOffsetSecs,
+                    [cb](int status, const QByteArray &resp, const QString &err) {
+                        if (!cb) {
+                            return;
+                        }
+                        const bool ok = status >= 200 && status < 300 && err.isEmpty();
+                        cb(ok, ok ? QString() : extractFaultMessage(resp, status, err));
+                    });
+}
+
+QString OnvifClient::parseImagingServiceUrl(const QByteArray &xml)
+{
+    // GetServices: <Service><Namespace>.../ver20/imaging/wsdl</Namespace><XAddr>..</XAddr>
+    // GetCapabilities: <Imaging><XAddr>..</XAddr></Imaging>
+    QXmlStreamReader reader(xml);
+    bool inService = false;
+    bool inImagingCap = false;
+    QString ns, xaddr;
+    while (!reader.atEnd()) {
+        const auto tok = reader.readNext();
+        if (tok == QXmlStreamReader::StartElement) {
+            const auto name = reader.name();
+            if (name == QLatin1String("Service")) {
+                inService = true;
+                ns.clear();
+                xaddr.clear();
+            } else if (name == QLatin1String("Imaging")) {
+                inImagingCap = true;
+            } else if (name == QLatin1String("Namespace") && inService) {
+                ns = reader.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+            } else if (name == QLatin1String("XAddr")) {
+                const QString x = reader.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+                if (inImagingCap) {
+                    return x;
+                }
+                if (inService) {
+                    xaddr = x;
+                }
+            }
+        } else if (tok == QXmlStreamReader::EndElement) {
+            if (reader.name() == QLatin1String("Service") && inService) {
+                if (ns.contains(QStringLiteral("/imaging/"), Qt::CaseInsensitive) && !xaddr.isEmpty()) {
+                    return xaddr;
+                }
+                inService = false;
+            } else if (reader.name() == QLatin1String("Imaging")) {
+                inImagingCap = false;
+            }
+        }
+    }
+    return QString();
+}
+
+QString OnvifClient::parseMediaServiceUrlAny(const QByteArray &xml)
+{
+    QString media, media2, ptz;
+    if (parseServices(xml, media, media2, ptz) && !media.isEmpty()) {
+        return media;
+    }
+    QString capMedia, capPtz;
+    parseCapabilities(xml, capMedia, capPtz);
+    return capMedia;
+}
+
+QStringList OnvifClient::parseVideoSourceTokens(const QByteArray &xml)
+{
+    QStringList out;
+    QXmlStreamReader reader(xml);
+    while (!reader.atEnd()) {
+        if (reader.readNext() == QXmlStreamReader::StartElement && reader.name() == QLatin1String("VideoSources")) {
+            const QString t = reader.attributes().value(QStringLiteral("token")).toString().trimmed();
+            if (!t.isEmpty() && !out.contains(t)) {
+                out << t;
+            }
+        }
+    }
+    return out;
+}
+
+QString OnvifClient::parseIrCutFilterMode(const QByteArray &xml)
+{
+    QXmlStreamReader reader(xml);
+    while (!reader.atEnd()) {
+        if (reader.readNext() == QXmlStreamReader::StartElement && reader.name() == QLatin1String("IrCutFilter")) {
+            return reader.readElementText(QXmlStreamReader::SkipChildElements).trimmed().toUpper();
+        }
+    }
+    return QString();
+}
+
+QStringList OnvifClient::parseIrCutFilterModes(const QByteArray &xml)
+{
+    QStringList out;
+    QXmlStreamReader reader(xml);
+    while (!reader.atEnd()) {
+        if (reader.readNext() == QXmlStreamReader::StartElement && reader.name() == QLatin1String("IrCutFilterModes")) {
+            const QString m = reader.readElementText(QXmlStreamReader::SkipChildElements).trimmed().toUpper();
+            if (!m.isEmpty() && !out.contains(m)) {
+                out << m;
+            }
+        }
+    }
+    return out;
 }
 
 // --- Pure XML Parsers ---

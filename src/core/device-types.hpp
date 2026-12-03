@@ -59,6 +59,15 @@ struct PtzStatus {
     bool valid = false;
 };
 
+// ONVIF Imaging service state for the IR-cut filter (day/night mode).
+struct IrCutInfo {
+    QString imagingUrl;
+    QString videoSourceToken;
+    QString currentMode;  // ON / OFF / AUTO (empty if not reported)
+    QStringList modes;    // modes supported by the camera (GetOptions)
+    bool supported() const { return !imagingUrl.isEmpty() && !videoSourceToken.isEmpty() && modes.contains(QStringLiteral("OFF")); }
+};
+
 struct PtzLimits {
     double panMin = -1.0;
     double panMax = 1.0;

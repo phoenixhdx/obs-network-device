@@ -21,6 +21,7 @@ public:
     using PtzStatusCallback = std::function<void(bool ok, const PtzStatus &status, const QString &error)>;
     using PtzLimitsCallback = std::function<void(bool ok, const PtzLimits &limits, const QString &error)>;
     using SnapshotCallback = std::function<void(bool ok, const QImage &image, const QString &error)>;
+    using IrCutCallback = std::function<void(bool ok, const IrCutInfo &info, const QString &error)>;
 
     explicit OnvifClient(QObject *parent = nullptr);
     ~OnvifClient() override;
@@ -114,7 +115,30 @@ public:
                       qint64 clockOffsetSecs,
                       StatusCallback cb = nullptr);
 
+    // ONVIF Imaging: finds the imaging service and the video source, and reads the IR-cut
+    // filter mode and supported modes (GetServices/GetCapabilities -> GetVideoSources ->
+    // GetOptions + GetImagingSettings).
+    void probeIrCutFilter(const QString &deviceServiceUrl,
+                          const QString &username,
+                          const QString &password,
+                          qint64 clockOffsetSecs,
+                          IrCutCallback cb);
+
+    // SetImagingSettings with only <IrCutFilter> (ON / OFF / AUTO), not persisted.
+    void setIrCutFilter(const IrCutInfo &info,
+                        const QString &mode,
+                        const QString &username,
+                        const QString &password,
+                        qint64 clockOffsetSecs,
+                        StatusCallback cb = nullptr);
+
     // Pure XML parsing helpers (exposed for unit tests)
+    static QString parseImagingServiceUrl(const QByteArray &xml);
+    static QString parseMediaServiceUrlAny(const QByteArray &xml);
+    static QStringList parseVideoSourceTokens(const QByteArray &xml);
+    static QString parseIrCutFilterMode(const QByteArray &xml);
+    static QStringList parseIrCutFilterModes(const QByteArray &xml);
+    static QString buildSetIrCutFilterBody(const QString &videoSourceToken, const QString &mode);
     static bool parseSystemDateAndTime(const QByteArray &xml,
                                        qint64 &offsetSecsOut,
                                        const QDateTime &localUtcOverride = QDateTime());

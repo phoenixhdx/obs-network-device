@@ -4,11 +4,17 @@
 #include "test-extras.hpp"
 
 #include "core/panorama-builder.hpp"
+#include "core/panorama-store.hpp"
+#include "onvif/onvif-client.hpp"
+#include "refcam/mapping-model.hpp"
 #include "refcam/qimage-gray.hpp"
+#include "refcam/reference-store.hpp"
 #include "refcam/ptz-process.hpp"
 #include "sim/ptz-sim.hpp"
 
+#include <QDir>
 #include <QImage>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <cmath>
@@ -259,6 +265,178 @@ void testPanoramaClickRegression()
 }
 
 
+void testPersistence()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    ReferenceStore store(QDir(tmp.path()).filePath(QStringLiteral("reference")),
+                         QDir(tmp.path()).filePath(QStringLiteral("cameras")));
+
+    // References with two PTZs
+    ReferenceCameraConfig ref;
+    ref.id = ReferenceStore::newReferenceId();
+    ref.name = QStringLiteral("Overview USB");
+    ref.sourceUuid = QStringLiteral("2b8f0c8e-1111-2222-3333-444455556666");
+    ref.sourceName = QStringLiteral("Webcam overview");
+    ref.sourceKind = QStringLiteral("v4l2_input");
+    ref.selectedPtz = 1;
+    ref.avoidProgram = true;
+    ref.depthBlend = 0.25;
+    ReferencePtzLink a{QStringLiteral("serial_sony_srg_x400_123"), QStringLiteral("host_10_0_0_5_80"),
+                       QStringLiteral("Stage left"), ReferenceStore::defaultColor(0), {QStringLiteral("ndi-uuid")}};
+    ReferencePtzLink b{QStringLiteral("host_10_0_0_6_80_ptz2"), QString(), QStringLiteral("Stage right"),
+                       ReferenceStore::defaultColor(1), {}};
+    ref.ptzs = {a, b};
+    CHECK(store.saveReferences({ref}));
+    const QVector<ReferenceCameraConfig> loaded = store.loadReferences();
+    CHECK(loaded.size() == 1);
+    if (loaded.size() == 1) {
+        const ReferenceCameraConfig &l = loaded.first();
+        CHECK(l.id == ref.id && l.name == ref.name && l.sourceUuid == ref.sourceUuid);
+        CHECK(l.sourceKind == ref.sourceKind && l.selectedPtz == 1 && l.avoidProgram);
+        CHECK(std::abs(l.depthBlend - 0.25) < 1e-9);
+        CHECK(l.ptzs.size() == 2);
+        CHECK(l.ptzs.size() == 2 && l.ptzs[0].extraSourceUuids == QStringList{QStringLiteral("ndi-uuid")});
+        CHECK(l.ptzs.size() == 2 && l.ptzs[1].color == ReferenceStore::defaultColor(1));
+    }
+
+    // FOV model per PTZ, found again through the fallback host key
+    refcam::FovModel fov({refcam::FovSample{0.0, -2.6, 1.2}, refcam::FovSample{1.0, -30.0, 14.0}});
+    CHECK(store.saveFovModel(a.fallbackHostKey, fov));
+    refcam::FovModel fovBack;
+    CHECK(store.loadFovModel(a.cameraKey, a.fallbackHostKey, fovBack));
+    CHECK(fovBack.samples().size() == 2);
+    CHECK(std::abs(fovBack.panGain(0.5) - fov.panGain(0.5)) < 1e-9);
+
+    // Calibration of a (reference, PTZ) pair: points + flags survive, the re-fitted
+    // mapping gives identical predictions
+    refcam::PairCalibration cal;
+    cal.referenceId = ref.id.toStdString();
+    cal.ptzKey = a.cameraKey.toStdString();
+    cal.refWidth = 1920;
+    cal.refHeight = 1080;
+    cal.kind = refcam::ModelKind::Poly2;
+    for (int i = 0; i < 9; ++i) {
+        refcam::CalPoint p;
+        p.u = 0.1 + 0.1 * i;
+        p.v = 0.2 + 0.07 * ((i * 5) % 9);
+        p.pan = -0.4 + 0.09 * p.u + 0.02 * p.v * p.v;
+        p.tilt = 0.3 - 0.2 * p.v + 0.01 * p.u * p.v;
+        p.layer = (i == 8) ? 1 : 0;
+        p.enabled = (i != 4);
+        p.automatic = (i % 2) == 0;
+        cal.points.push_back(p);
+    }
+    CHECK(store.saveCalibration(cal));
+    refcam::PairCalibration back;
+    CHECK(store.loadCalibration(ref.id, a.cameraKey, a.fallbackHostKey, back));
+    CHECK(back.points.size() == cal.points.size());
+    CHECK(back.kind == refcam::ModelKind::Poly2 && back.refWidth == 1920);
+    bool same = back.points.size() == cal.points.size();
+    for (size_t i = 0; same && i < cal.points.size(); ++i) {
+        const refcam::CalPoint &x = cal.points[i];
+        const refcam::CalPoint &y = back.points[i];
+        same = std::abs(x.u - y.u) < 1e-12 && std::abs(x.pan - y.pan) < 1e-12 && x.layer == y.layer &&
+               x.enabled == y.enabled && x.automatic == y.automatic;
+    }
+    CHECK(same);
+    refcam::RefPtzMapping m1, m2;
+    CHECK(m1.fit(cal, &fov) && m2.fit(back, &fov));
+    double p1, t1, p2, t2;
+    CHECK(m1.refToPtz(0.33, 0.44, 0.0, p1, t1) && m2.refToPtz(0.33, 0.44, 0.0, p2, t2));
+    CHECK(std::abs(p1 - p2) < 1e-12 && std::abs(t1 - t2) < 1e-12);
+    CHECK(!store.loadCalibration(QStringLiteral("other"), a.cameraKey, QString(), back));
+    CHECK(store.removeCalibration(ref.id, a.cameraKey));
+    CHECK(!store.loadCalibration(ref.id, a.cameraKey, QString(), back));
+
+    // Panorama metadata keeps the measured scale
+    PanoramaStore pstore(QDir(tmp.path()).filePath(QStringLiteral("cameras")));
+    CameraPtzProfile prof;
+    prof.cameraKey = QStringLiteral("pano_gain_test");
+    PanoramaMeta meta;
+    meta.width = 100;
+    meta.height = 50;
+    meta.cols = 1;
+    meta.rows = 1;
+    meta.panGain = -2.5;
+    meta.tiltGain = 1.25;
+    meta.rowPanGains = {2.5};
+    meta.tiltRadPerUnit = 0.78;
+    meta.tiltHorizon = 0.05;
+    meta.scaleSource = QStringLiteral("measured");
+    PanoramaTileMeta tm;
+    tm.tileW = 100;
+    tm.tileH = 50;
+    tm.centerX = 50;
+    tm.centerY = 25;
+    meta.tiles.push_back(tm);
+    QImage img(100, 50, QImage::Format_RGB32);
+    img.fill(Qt::gray);
+    CHECK(pstore.savePanorama(prof, img, meta));
+    CameraPtzProfile lp;
+    QImage li;
+    CHECK(pstore.loadProfile(prof.cameraKey, QString(), lp, li));
+    CHECK(std::abs(lp.panorama.panGain + 2.5) < 1e-9 && std::abs(lp.panorama.tiltGain - 1.25) < 1e-9);
+    CHECK(lp.panorama.rowPanGains.size() == 1 && std::abs(lp.panorama.tiltRadPerUnit - 0.78) < 1e-9);
+    CHECK(lp.panorama.scaleSource == QStringLiteral("measured"));
+
+    // Gray conversions
+    const refcam::GrayFrame g = refcam::toGrayFrame(img, 40);
+    CHECK(g.width == 40 && g.height == 20);
+    CHECK(refcam::toQImage(g).size() == QSize(40, 20));
+}
+
+void testImagingParsers()
+{
+    const QByteArray services = R"(<?xml version="1.0"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+        xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><s:Body><tds:GetServicesResponse>
+        <tds:Service><tds:Namespace>http://www.onvif.org/ver10/media/wsdl</tds:Namespace><tds:XAddr>http://10.0.0.5/onvif/media</tds:XAddr></tds:Service>
+        <tds:Service><tds:Namespace>http://www.onvif.org/ver20/imaging/wsdl</tds:Namespace><tds:XAddr>http://10.0.0.5/onvif/imaging</tds:XAddr></tds:Service>
+        <tds:Service><tds:Namespace>http://www.onvif.org/ver20/ptz/wsdl</tds:Namespace><tds:XAddr>http://10.0.0.5/onvif/ptz</tds:XAddr></tds:Service>
+        </tds:GetServicesResponse></s:Body></s:Envelope>)";
+    CHECK(OnvifClient::parseImagingServiceUrl(services) == QStringLiteral("http://10.0.0.5/onvif/imaging"));
+    CHECK(OnvifClient::parseMediaServiceUrlAny(services) == QStringLiteral("http://10.0.0.5/onvif/media"));
+
+    const QByteArray caps = R"(<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>
+        <tds:GetCapabilitiesResponse xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><tds:Capabilities>
+        <tt:Imaging><tt:XAddr>http://10.0.0.7/onvif/Imaging</tt:XAddr></tt:Imaging>
+        <tt:Media><tt:XAddr>http://10.0.0.7/onvif/Media</tt:XAddr></tt:Media>
+        </tds:Capabilities></tds:GetCapabilitiesResponse></s:Body></s:Envelope>)";
+    CHECK(OnvifClient::parseImagingServiceUrl(caps) == QStringLiteral("http://10.0.0.7/onvif/Imaging"));
+    CHECK(OnvifClient::parseMediaServiceUrlAny(caps) == QStringLiteral("http://10.0.0.7/onvif/Media"));
+
+    const QByteArray sources = R"(<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:trt="http://www.onvif.org/ver10/media/wsdl"><s:Body>
+        <trt:GetVideoSourcesResponse><trt:VideoSources token="VideoSource_1"><tt:Framerate xmlns:tt="http://www.onvif.org/ver10/schema">30</tt:Framerate></trt:VideoSources>
+        </trt:GetVideoSourcesResponse></s:Body></s:Envelope>)";
+    CHECK(OnvifClient::parseVideoSourceTokens(sources) == QStringList{QStringLiteral("VideoSource_1")});
+
+    const QByteArray settings = R"(<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>
+        <timg:GetImagingSettingsResponse xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl"><timg:ImagingSettings>
+        <tt:Brightness>50</tt:Brightness><tt:IrCutFilter>AUTO</tt:IrCutFilter></timg:ImagingSettings>
+        </timg:GetImagingSettingsResponse></s:Body></s:Envelope>)";
+    CHECK(OnvifClient::parseIrCutFilterMode(settings) == QStringLiteral("AUTO"));
+
+    const QByteArray options = R"(<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>
+        <timg:GetOptionsResponse xmlns:timg="http://www.onvif.org/ver20/imaging/wsdl"><timg:ImagingOptions>
+        <tt:IrCutFilterModes>ON</tt:IrCutFilterModes><tt:IrCutFilterModes>OFF</tt:IrCutFilterModes><tt:IrCutFilterModes>AUTO</tt:IrCutFilterModes>
+        </timg:ImagingOptions></timg:GetOptionsResponse></s:Body></s:Envelope>)";
+    const QStringList modes = OnvifClient::parseIrCutFilterModes(options);
+    CHECK(modes == (QStringList{QStringLiteral("ON"), QStringLiteral("OFF"), QStringLiteral("AUTO")}));
+
+    IrCutInfo info;
+    info.imagingUrl = QStringLiteral("http://x/imaging");
+    info.videoSourceToken = QStringLiteral("VideoSource_1");
+    info.modes = modes;
+    CHECK(info.supported());
+    info.modes = QStringList{QStringLiteral("AUTO")};
+    CHECK(!info.supported());
+
+    const QString body = OnvifClient::buildSetIrCutFilterBody(QStringLiteral("Src<1>"), QStringLiteral("off"));
+    CHECK(body.contains(QStringLiteral("<tt:IrCutFilter>OFF</tt:IrCutFilter>")));
+    CHECK(body.contains(QStringLiteral("<timg:VideoSourceToken>Src&lt;1&gt;</timg:VideoSourceToken>")));
+    CHECK(body.contains(QStringLiteral("<timg:ForcePersistence>false</timg:ForcePersistence>")));
+}
+
 } // namespace
 
 int runExtraTests(bool verbose)
@@ -267,5 +445,9 @@ int runExtraTests(bool verbose)
     g_fail = 0;
     std::printf("  [panorama click regression]\n");
     testPanoramaClickRegression();
+    std::printf("  [persistence]\n");
+    testPersistence();
+    std::printf("  [ONVIF imaging parsers]\n");
+    testImagingParsers();
     return g_fail;
 }
