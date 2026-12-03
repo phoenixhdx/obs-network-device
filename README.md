@@ -390,6 +390,37 @@ Settings are stored in `reference/face-tracking.json` (plugin config folder).
 
 ---
 
+## Compilar y publicar releases desde Linux (Linux x86_64 + Windows x64)
+
+Un solo `make` arma los dos paquetes en una máquina Linux (probado en Ubuntu 24.04). Windows se compila **en cruzado** con `clang-cl` + `lld-link` contra el CRT/SDK de Microsoft que baja [xwin](https://github.com/Jake-Shadle/xwin), el Qt6 de obs-deps (ABI MSVC, el mismo de OBS) y bibliotecas de importación generadas desde las DLL oficiales de OBS 32.0.4.
+
+**Requisitos del sistema** (`make deps` los verifica y dice qué instalar si falta algo):
+
+```bash
+sudo apt install cmake ninja-build g++ curl unzip 7zip python3 clang-18 llvm-18 qt6-base-dev
+# libobs / obs-frontend-api para la compilación de Linux (PPA de OBS):
+sudo add-apt-repository ppa:obsproject/obs-studio && sudo apt install obs-studio
+```
+
+Todo lo demás se descarga una sola vez, con versión fijada y verificación SHA-256, en `.deps/` (cambiable con `DEPS=...` o en `local.mk`): SIMDe, ONNX Runtime 1.22.0, modelos YuNet/SFace, xwin + MSVC CRT 14.40 + Windows SDK 10.0.26100 (al usarlo se acepta la licencia de Microsoft de esos componentes), fuentes y DLL de OBS 32.0.4, obs-deps y Qt6 (`buildspec.json`), herramientas de Qt 6.8.3 para Linux (`moc`, `uic`, `rcc`) y, si no está instalado, `lld-18` (vía `apt-get download`, sin root). La segunda vez no hace falta red.
+
+```bash
+make help                     # objetivos, en inglés y castellano
+make build                    # compila para Linux y corre ctest
+make build-windows            # compilación cruzada para Windows x64
+make release VERSION=1.1.0    # los dos paquetes + SHA256SUMS en release/1.1.0/
+make publish VERSION=1.1.0    # muestra el comando gh release create (PUBLISH=yes lo ejecuta)
+```
+
+Sin `VERSION` se usa el tag `v*` de git (`git describe`) o, si no hay, la versión de `buildspec.json`. Paquetes:
+
+- `obs-network-device-<versión>-windows-x64.zip`: descomprimir en `C:\ProgramData\obs-studio\plugins\` (`obs-network-device\bin\64bit\` con la DLL, su PDB y `onnxruntime.dll`; `obs-network-device\data\` con traducciones, modelos y licencias).
+- `obs-network-device-<versión>-linux-x86_64.tar.gz`: descomprimir en `~/.config/obs-studio/plugins/` (`bin/64bit/` con el plugin y `libonnxruntime.so.1`, RUNPATH `$ORIGIN`; `data/`).
+
+ONNX Runtime no se enlaza: el plugin lo carga en tiempo de ejecución desde su propia carpeta (`src/facetrack/face-engine-ort.cpp`), por eso no figura entre las importaciones de la DLL ni en `ldd`.
+
+---
+
 ## Estructura del repositorio
 
 ```text

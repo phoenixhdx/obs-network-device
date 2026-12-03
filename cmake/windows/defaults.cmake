@@ -5,7 +5,10 @@ include_guard(GLOBAL)
 # Enable find_package targets to become globally available targets
 set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL TRUE)
 
-include(buildspec)
+# Cross builds bring their own OBS SDK / obs-deps / Qt6 (scripts/deps-windows.sh).
+if(NOT NETDEV_CROSS_DEPS)
+  include(buildspec)
+endif()
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(

@@ -5,6 +5,8 @@ include_guard(GLOBAL)
 # Set default installation directories
 include(GNUInstallDirs)
 
+option(NETDEV_PORTABLE_LAYOUT "Install as ~/.config/obs-studio/plugins/<name>/{bin/64bit,data} (release tarball)" OFF)
+
 if(CMAKE_INSTALL_LIBDIR MATCHES "(CMAKE_SYSTEM_PROCESSOR)")
   string(REPLACE "CMAKE_SYSTEM_PROCESSOR" "${CMAKE_SYSTEM_PROCESSOR}" CMAKE_INSTALL_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
 endif()

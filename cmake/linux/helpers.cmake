@@ -23,11 +23,17 @@ function(set_target_properties_plugin target)
     PROPERTIES VERSION ${PLUGIN_VERSION} SOVERSION ${PLUGIN_VERSION_MAJOR} PREFIX ""
   )
 
-  install(
-    TARGETS ${target}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/obs-plugins
-  )
+  if(NETDEV_PORTABLE_LAYOUT)
+    # ~/.config/obs-studio/plugins/<name>/{bin/64bit,data}: ONNX Runtime sits next to the plugin.
+    set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN")
+    install(TARGETS ${target} LIBRARY DESTINATION "${target}/bin/64bit")
+  else()
+    install(
+      TARGETS ${target}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/obs-plugins
+    )
+  endif()
 
   if(TARGET plugin-support)
     target_link_libraries(${target} PRIVATE plugin-support)
@@ -68,11 +74,12 @@ function(target_install_resources target)
       source_group("Resources/${relative_path}" FILES "${data_file}")
     endforeach()
 
-    install(
-      DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/"
-      DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/obs/obs-plugins/${target}
-      USE_SOURCE_PERMISSIONS
-    )
+    if(NETDEV_PORTABLE_LAYOUT)
+      set(_data_dest "${target}/data")
+    else()
+      set(_data_dest "${CMAKE_INSTALL_DATAROOTDIR}/obs/obs-plugins/${target}")
+    endif()
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/" DESTINATION "${_data_dest}" USE_SOURCE_PERMISSIONS)
 
     add_custom_command(
       TARGET ${target}

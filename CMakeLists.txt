@@ -112,7 +112,7 @@ set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_nam
 
 # Face tracking runtime files: ONNX Runtime next to the plugin binary (loaded at run time),
 # the default models in data/models and the third-party licenses in data/licenses.
-if(OS_WINDOWS)
+if(OS_WINDOWS OR NETDEV_PORTABLE_LAYOUT)
   set(_face_bin "${CMAKE_PROJECT_NAME}/bin/64bit")
   set(_face_data "${CMAKE_PROJECT_NAME}/data")
 elseif(OS_MACOS)
