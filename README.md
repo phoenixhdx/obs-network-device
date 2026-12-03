@@ -48,6 +48,9 @@ Accesible con **clic derecho sobre la fuente ONVIF → `Ver control PTZ`**, desd
 ### 4. Reference camera (English section below)
 - **Aim one or several PTZs by clicking on any fixed OBS source** (USB, NDI, RTSP, SRT, another network camera...), with per-pair calibration using an IR LED or a flashlight, automatic visual servoing, live overlays of every PTZ's view and a "don't move the camera on Program" option. See [Reference camera](#reference-camera-aim-ptzs-by-clicking-on-a-fixed-overview-camera).
 
+### 5. Face tracking (English section below)
+- **Press and hold on a face in the reference view** and the selected PTZ aims at it, confirms it is the same person on its own image and keeps it framed (close-up, medium or group), falling back to the reference camera when it loses the face. Local inference with ONNX Runtime + YuNet/SFace. See [Face tracking](#face-tracking-press-and-hold-on-a-face).
+
 ## Reference camera: aim PTZs by clicking on a fixed overview camera
 
 Instead of (or in addition to) the panorama, any OBS video source can act as a fixed
@@ -71,6 +74,8 @@ Open it from **Docks → Reference camera (PTZ)** or **Tools → Reference camer
 
 ### Using it
 - **Click**: centers the selected PTZ on that point (pan/tilt only, zoom unchanged).
+- **Press and hold on a face**: tracks that face with the selected PTZ (see
+  [Face tracking](#face-tracking-press-and-hold-on-a-face)).
 - **Drag a box**: centers the box and zooms so it fills the PTZ view (needs the PTZ's
   measured field of view).
 - **Choose the PTZ**: the colored buttons, or the hotkeys
@@ -190,6 +195,134 @@ tests build with Qt only (no libobs):
 cmake -S tests -B build-tests && cmake --build build-tests && ctest --test-dir build-tests
 ```
 
+## Face tracking: press and hold on a face
+
+In the reference camera dock, **press and hold the mouse on a face**. While you hold, the
+plugin detects the face under the cursor and draws its contour (box corners, head ellipse
+and the five landmarks). **Release** and the selected PTZ (the same choice as a click: the
+colored buttons / hotkeys and the *Don't move the camera on Program* option apply, Shift
+forces the selected one) aims at that face through the calibration (a long press on a spot
+without a face acts as a normal click, and so does every press when the face engine is not
+available), then:
+
+1. **Acquiring** - the PTZ's own image is analysed; the face there must be the same person
+   as the one selected (cosine similarity of face embeddings, SFace threshold 0.363). When
+   the reference face is small, a "plausible" match (similarity >= 0.25) is accepted only if
+   it is the only face where the calibration says the person is.
+2. **Tracking (primary)** - closed loop on the PTZ image: the face is kept on the framing
+   target with ContinuousMove (or small AbsoluteMove steps, setting). The controller works
+   in pan/tilt units: every detection is converted, with the pose the camera had when the
+   frame was *shot* (pose history + stream delay), into the absolute direction to point at,
+   filtered (constant-velocity Kalman) and extrapolated to "now", so the stream delay does
+   not destabilize the loop. Velocity feed-forward + proportional/integral correction, a
+   dead zone with hysteresis (3.5% enter / 9% exit for 0.3 s), speed and acceleration
+   limits, and a walking/standing decision with hysteresis so a still person never makes
+   the camera hunt. The camera's real speed at ContinuousMove 1.0 is learned online from
+   GetStatus. Zoom follows the framing with its own dead zone and never zooms in while the
+   face is off-center. Identity is re-checked every 0.6 s, and every frame while another
+   face is close (faces crossing): if the tracked box turns out to be someone else, the
+   target moves back to the right person or tracking falls back to searching.
+3. **Searching (fallback)** - if the PTZ loses the face (occlusion, out of frame, fast
+   motion) for 0.7 s, the PTZ **holds still** and the reference image is searched for the
+   same person (embedding against the selection and the confirmed PTZ views). When found
+   twice in a row the PTZ is re-aimed there and tracking resumes. After the search timeout
+   (15 s, setting) the state becomes **Lost** and stays visible until you stop or restart.
+
+**Framing buttons** (applied to the tracked face, also the default for the next one):
+*Close-up* (face and shoulders, face = 28% of the frame height, eyes on the upper third),
+*Medium* (waist up, face = 12%) and *Group* (every detected face, or the faces marked with
+**Ctrl + press and hold**, with side margins, headroom and room for shoulders). The zoom
+comes from the PTZ's measured field-of-view table.
+
+**Stop**: click elsewhere on the reference view (the camera stays where it is), **Esc**, the
+*Stop tracking* button (Shift: every PTZ) or the hotkey *Reference camera: stop face
+tracking*. Each PTZ can track a different face at the same time.
+
+**On Program**: the *Don't move the camera on Program* option still decides which PTZ starts
+tracking. A tracking you started explicitly keeps moving its camera while it is live; turn
+off *Keep tracking when the camera is on Program* (Face settings) to make it hold while the
+camera is on Program and resume when it leaves.
+
+**Where it is drawn**: the contour, the target marker, the framing box and the state
+(*aiming / confirming the person / tracking / searching / lost / on Program, holding*) are
+painted only by the plugin's own views - the reference view and the PTZ view shown under it
+in the dock. Captured frames are read-only copies; nothing is ever drawn into OBS sources,
+scenes or the program output.
+
+**Requirements**: the pair (reference, PTZ) calibrated and the PTZ's field of view measured
+(Calibrate...), an OBS source showing the PTZ (its image is analysed), and its **video
+delay** set in *Face settings...* (time between what the PTZ sees and when OBS shows it;
+default 300 ms).
+
+### Performance
+Detection runs on a worker thread, never on OBS's render or UI thread: reference frames are
+analysed at 640 px wide (only while selecting or searching, 6 fps by default; 2 fps
+otherwise for the overlay), PTZ frames at 10 fps, first in a region around the predicted
+face (256 px) and on the whole frame (320 px) only when the region finds nothing. Only the
+newest pending frame of each camera is kept, so a slow CPU drops frames instead of adding
+delay. Embeddings are computed on the full-resolution frame, and only when needed. Measured
+on this development machine (x86-64, ONNX Runtime 1.22 CPU, 2 threads): YuNet 4-15 ms per
+480x320..480x720 image, SFace ~20 ms per face.
+
+### Models and licenses
+| Component | License | Source | How it is obtained |
+|-----------|---------|--------|--------------------|
+| ONNX Runtime 1.22.0 (CPU) | MIT (Microsoft) | NuGet `Microsoft.ML.OnnxRuntime` 1.22.0 | downloaded at configure time, SHA-256 `d571e63a...986a`; shipped next to the plugin binary, loaded at run time |
+| YuNet `face_detection_yunet_2026may.onnx` (230 KB) | MIT (Shiqi Yu) - `models/face_detection_yunet/LICENSE` | OpenCV Zoo @ `48b10fa` | downloaded at configure time, SHA-256 `ebafce4e...f0f0`; shipped in `data/models` |
+| SFace `face_recognition_sface_2021dec.onnx` (38.7 MB) | Apache-2.0 (Yaoyao Zhong) - `models/face_recognition_sface/LICENSE` | OpenCV Zoo @ `48b10fa` | downloaded at configure time, SHA-256 `0ba9fbfa...7e34`; shipped in `data/models` |
+
+Nothing is committed to the repository (SFace alone is 38.7 MB): `cmake/face-deps.cmake`
+downloads the pinned files into `.deps/face/`, verifies their SHA-256, and stages them in
+`<build>/face-deps/{bin,models,licenses}`; `cmake --install` and `scripts/package.ps1` /
+`install.ps1` ship them with the plugin, together with the license texts (and ONNX Runtime's
+`ThirdPartyNotices.txt`) in `data/licenses`. Offline builds: pass
+`-DONNXRUNTIME_ROOT=<folder>` and `-DNETDEV_FACE_MODELS_DIR=<folder>`, or pre-fill
+`.deps/face/`. `-DNETDEV_FACE_ORT=OFF` builds the plugin without the engine (face tracking
+then reports that it is unavailable). The runtime library is opened by full path from the
+plugin folder (Windows never picks `System32\onnxruntime.dll`); *Face settings...* can
+point to another build (e.g. a GPU build: *Use the GPU when available* tries CUDA, then
+DirectML on Windows, then falls back to the CPU).
+
+### Optional: InsightFace models (SCRFD / ArcFace)
+InsightFace's pretrained models are licensed for **non-commercial research only**, so they
+are never bundled or downloaded by the plugin. If your use complies with their license,
+download them yourself and in *Face settings...* choose *InsightFace SCRFD* and/or
+*InsightFace ArcFace* and select the `.onnx` files (e.g. `det_10g.onnx` /
+`w600k_r50.onnx` from the `buffalo_l` pack). The settings show the license notice when they
+are selected. SCRFD outputs (scores, distance boxes and keypoints at strides 8/16/32, two
+anchors per cell) and ArcFace preprocessing ((x - 127.5) / 127.5, RGB 112x112, 512-d) are
+supported; the default ArcFace threshold is 0.30 (adjustable). These two paths are covered
+by unit tests on synthetic tensors only (no InsightFace model was used here).
+
+### How it was verified (no OBS, no camera)
+- **Simulator** (`tests/sim/face-sim.*`): people with distinct synthetic faces walk in the
+  simulated room; they are rendered into the RGB frames of the distorted reference camera
+  and of the offset PTZ (time-based kinematics, acceleration and speed limits, unknown
+  ContinuousMove speed, status polled at 5 Hz, PTZ stream delay 0.15-0.6 s, 3% detection
+  noise). A test-double engine finds the faces in the pixels and reads an identity pattern
+  as embedding; the real tracker, framing, controller, driver, session and worker code
+  drive the PTZ. Results (framing error in fractions of the view, after convergence):
+  still person 0.4% rms and **no command at all in the last 4 s**; person walking at
+  0.6 m/s in close-up 4.8% rms with 0.15 s stream delay, 5.4% with 0.3 s, 10% with 0.6 s,
+  2-4 direction changes per 14 s walking period (no oscillation); AbsoluteMove steps 6.8%;
+  two PTZs tracking two slower walkers 4.8% and 7.6%; a pillar hiding the person from the
+  PTZ while they walk away -> searching (PTZ held still, speed 0) -> found in the reference
+  by embedding -> re-aimed -> tracking (final error 1.9%); a second person crossing in
+  front -> never framed; give-up exactly after the timeout; pause on Program.
+- **Real models on real photos**: YuNet + SFace through ONNX Runtime on six public-domain
+  photos (`tests/data/faces`, see `ATTRIBUTION.md`): every face detected (score > 0.8),
+  same person 0.56-0.77 similarity, different people at most 0.28 (threshold 0.363); a
+  face only 53 px high still matches its full-size version (0.91).
+- Unit tests: Hungarian assignment, tracker (two faces crossing with/without embeddings,
+  occlusion, camera-motion compensation), framing math, YuNet/SCRFD decoding, NMS,
+  alignment, worker thread (newest frame wins, input frames untouched) and an offscreen
+  widget test proving the overlays are drawn on the view and the frame stays unchanged.
+
+```bash
+cmake -S tests -B build-tests && cmake --build build-tests && ctest --test-dir build-tests
+```
+Settings are stored in `reference/face-tracking.json` (plugin config folder).
+
 ---
 
 ## Instalación rápida (Windows x64)
@@ -261,7 +394,7 @@ cmake -S tests -B build-tests && cmake --build build-tests && ctest --test-dir b
 
 ```text
 obs-network-device/
-├── cmake/                             # Módulos CMake (basados en obs-plugintemplate)
+├── cmake/                             # Módulos CMake (basados en obs-plugintemplate), face-deps.cmake
 ├── data/locale/                       # Traducciones (es-ES.ini, en-US.ini)
 ├── scripts/
 │   ├── setup-portable-msvc.ps1        # Descarga MSVC + Win11 SDK portable sin Admin
@@ -275,20 +408,24 @@ obs-network-device/
 │   ├── refcam/                        # Reference camera: blob detection, phase correlation, FOV model,
 │   │                                  # FOV calibration / visual servo processes, mapping fit, PTZ selection,
 │   │                                  # process runner (ONVIF), persistence
+│   ├── facetrack/                     # Face tracking: ONNX Runtime engine (YuNet/SFace, SCRFD/ArcFace),
+│   │                                  # decoders, alignment, tracker, framing, PTZ controller, session, worker
 │   ├── input/                         # JoystickController (XInput dinámico + WinMM 50 Hz)
 │   ├── onvif/                         # WS-Discovery, WS-UsernameToken, OnvifClient (Media1/Media2/PTZ)
 │   ├── source/                        # Fuente OBS compuesta + modo Snapshot HTTP nativo
 │   ├── ui/                            # DeviceExplorerDialog, PtzDockWidget, PanoramaViewWidget,
 │   │                                  # PanoramaScanDialog, VirtualJoystickWidget,
-│   │                                  # ReferenceDock, ReferenceViewWidget, ReferenceSetupDialog,
-│   │                                  # ReferenceCalibrationWizard
+│   │                                  # ReferenceDock (+ face tracking), ReferenceViewWidget, ReferenceSetupDialog,
+│   │                                  # ReferenceCalibrationWizard, FaceTrackingSettingsDialog
 │   └── plugin-main.cpp                # Registro de módulo, Dock, Herramientas y menú contextual
 ├── tests/
 │   ├── CMakeLists.txt                 # Build of core + tests with Qt only (no libobs)
-│   ├── sim/                           # PTZ / reference camera / LED simulator
+│   ├── sim/                           # PTZ / reference camera / LED / walking faces simulator
+│   ├── data/faces/                    # Public-domain test photos (ATTRIBUTION.md)
 │   ├── test_onvif.cpp                 # Suite unitaria Qt (auth, discovery, parsers, panorámica, stream options)
 │   ├── test_refcam.cpp                # Reference camera: detection, FOV, servo, fit, selection
 │   ├── test_refcam_extras.cpp         # Panorama click regression, persistence, ONVIF Imaging
+│   ├── test_facetrack.cpp             # Face tracking: tracker, framing, control loop, real models
 │   └── test_refcam_widgets.cpp        # Offscreen view widget (letterbox, click, drag)
 ├── buildspec.json
 ├── CHANGELOG.md
