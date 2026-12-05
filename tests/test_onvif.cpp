@@ -1,5 +1,6 @@
 #include "core/fisheye-stitcher.hpp"
 #include "core/kandao-client.hpp"
+#include "core/kandao-panorama-hub.hpp"
 #include "core/panorama-builder.hpp"
 #include "core/panorama-store.hpp"
 #include "core/stream-options.hpp"
@@ -859,6 +860,53 @@ void testFisheyeStitcherAndKandaoClient()
     CHECK(std::abs(parsedLevel - 0.85) < 1e-6);
 }
 
+void testKandaoPanoramaHub()
+{
+    KandaoPanoramaHub &hub = KandaoPanoramaHub::instance();
+    CHECK(hub.thread() == QCoreApplication::instance()->thread());
+
+    // Subscribers get every panorama; the last one is kept for a source that shows later.
+    int received = 0;
+    QSize lastSize;
+    const int id = hub.subscribe([&](const QImage &img) {
+        ++received;
+        lastSize = img.size();
+    });
+    const uint64_t before = hub.panoramaCount();
+    hub.publish(QImage()); // ignored
+    QImage pano(256, 72, QImage::Format_RGB32);
+    pano.fill(Qt::darkGreen);
+    hub.publish(pano);
+    CHECK(received == 1);
+    CHECK(lastSize == QSize(256, 72));
+    CHECK(hub.panoramaCount() == before + 1);
+    CHECK(hub.lastPanorama().size() == QSize(256, 72));
+    hub.unsubscribe(id);
+    hub.publish(pano);
+    CHECK(received == 1);
+
+    // Demand: counted per showing source; the signal fires only on 0 <-> 1, queued.
+    QVector<bool> changes;
+    QObject ctx;
+    QObject::connect(&hub, &KandaoPanoramaHub::demandChanged, &ctx, [&](bool d) { changes.append(d); });
+    CHECK(!hub.demanded());
+    hub.addDemand();
+    hub.addDemand();
+    CHECK(hub.demanded());
+    CHECK(changes.isEmpty()); // queued, not inside the caller (an OBS callback)
+    QCoreApplication::processEvents();
+    CHECK(changes == QVector<bool>{true});
+    hub.removeDemand();
+    QCoreApplication::processEvents();
+    CHECK(hub.demanded());
+    CHECK(changes.size() == 1);
+    hub.removeDemand();
+    hub.removeDemand(); // extra: no underflow, no signal
+    QCoreApplication::processEvents();
+    CHECK(!hub.demanded());
+    CHECK((changes == QVector<bool>{true, false}));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -876,6 +924,7 @@ int main(int argc, char *argv[])
     testStreamOptionsAndProfilesSerialization();
     testPanoramaAreaZoomMapping();
     testFisheyeStitcherAndKandaoClient();
+    testKandaoPanoramaHub();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "%d test check(s) FAILED.\n", g_failures);

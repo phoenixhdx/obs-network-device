@@ -12,6 +12,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "core/obs-websocket-bridge.hpp"
 #include "plugin-support.h"
 #include "source/network-device-source.hpp"
+#include "source/kandao-panorama-source.hpp"
+#include "core/kandao-panorama-hub.hpp"
 #include "ui/device-explorer-dialog.hpp"
 #include "ui/ptz-dock.hpp"
 #include "ui/reference-dock.hpp"
@@ -458,7 +460,10 @@ const char *obs_module_description(void)
 
 bool obs_module_load(void)
 {
+    // The hub must live on the UI thread: create it here, before any source shows.
+    netdev::KandaoPanoramaHub::instance();
     registerNetworkDeviceSource();
+    registerKandaoPanoramaSource();
 
     auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
     QString storageDir;

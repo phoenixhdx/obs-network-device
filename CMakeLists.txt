@@ -68,6 +68,8 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/input/joystick-controller.cpp
   src/source/network-device-source.hpp
   src/source/network-device-source.cpp
+  src/source/kandao-panorama-source.hpp
+  src/source/kandao-panorama-source.cpp
   src/ui/device-explorer-dialog.hpp
   src/ui/device-explorer-dialog.cpp
   src/ui/panorama-scan-dialog.hpp

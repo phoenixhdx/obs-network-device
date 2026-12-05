@@ -1,6 +1,7 @@
 #include "ptz-dock.hpp"
 
 #include "core/device-registry.hpp"
+#include "core/kandao-panorama-hub.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "core/obs-websocket-bridge.hpp"
 #include "ui/panorama-scan-dialog.hpp"
@@ -118,6 +119,12 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
 
     connect(&m_kandao, &KandaoClient::livePanoramaReady,
             this, &PtzDockWidget::onKandaoLivePanoramaReady);
+    // Every stitched panorama also feeds the "Kandao 360° (panoramica)" sources, which in
+    // turn keep the live stream on while they are showing.
+    connect(&m_kandao, &KandaoClient::livePanoramaReady, this,
+            [](const QImage &pano) { KandaoPanoramaHub::instance().publish(pano); });
+    connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::demandChanged,
+            this, &PtzDockWidget::onKandaoSourceDemand);
     connect(&m_kandao, &KandaoClient::audioAngleUpdated,
             this, &PtzDockWidget::onKandaoAudioUpdated);
     connect(&m_kandao, &KandaoClient::zoneSuggested,
@@ -133,6 +140,9 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
 
     onRefreshJoysticksClicked();
     reloadCameras();
+    if (KandaoPanoramaHub::instance().demanded()) {
+        onKandaoSourceDemand(true); // a source was already showing when the dock was created
+    }
 }
 
 PtzDockWidget::~PtzDockWidget()
@@ -615,14 +625,35 @@ void PtzDockWidget::onKandaoLiveToggled(bool enabled)
     if (enabled) {
         m_controlsContainer->setVisible(true);
         m_emptyLabel->setVisible(false);
+        m_kandaoLiveForSource = false; // the operator owns it now
         m_kandao.startLive();
         if (m_statusLabel) {
             m_statusLabel->setText(QStringLiteral("Kandao 360° Live activo (%1)").arg(m_kandao.settings().baseUrl));
         }
     } else {
-        m_kandao.stopLive();
+        if (KandaoPanoramaHub::instance().demanded()) {
+            m_kandaoLiveForSource = true; // a panorama source still needs it: keep it running
+        } else {
+            m_kandao.stopLive();
+        }
         m_audioSuggestBtn->setVisible(false);
         syncPanoramaViews();
+    }
+}
+
+void PtzDockWidget::onKandaoSourceDemand(bool demanded)
+{
+    const bool operatorLive = m_kandaoLiveCheck && m_kandaoLiveCheck->isChecked();
+    if (demanded && !m_kandao.isLiveRunning()) {
+        m_kandaoLiveForSource = true;
+        m_kandao.startLive();
+        if (m_statusLabel) {
+            m_statusLabel->setText(QStringLiteral("Kandao 360° en vivo para la fuente panoramica (%1)")
+                                       .arg(m_kandao.settings().baseUrl));
+        }
+    } else if (!demanded && m_kandaoLiveForSource && !operatorLive) {
+        m_kandaoLiveForSource = false;
+        m_kandao.stopLive();
     }
 }
 
@@ -721,7 +752,7 @@ void PtzDockWidget::onApplyKandaoSettingsClicked()
     m_kandao.setSettings(ks);
     m_kandao.saveSettingsToFile(kandaoConfigFilePath());
     m_panoramaView->setAudioZones(ks.zones, ks.calibration.yawOffsetDeg);
-    if (m_kandaoLiveCheck && m_kandaoLiveCheck->isChecked()) {
+    if (m_kandao.isLiveRunning()) { // the operator's live or a panorama source's
         m_kandao.stopLive();
         m_kandao.startLive();
     }

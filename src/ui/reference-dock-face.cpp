@@ -236,8 +236,11 @@ void ReferenceDockWidget::submitReferenceJob(const QImage &img, bool embeddings,
     job.channel = kRefChannel;
     job.seq = ++m_refSeq;
     job.time = now();
-    job.frame = facetrack::toRgbFrame(img, 1280);
-    job.detectWidth = m_faceSettings.referenceDetectWidth;
+    // The widths are meant for 16:9. A wider reference (a 360 panorama, 2560x720) keeps the
+    // same vertical detail: its faces are small already, halving them would lose them.
+    const double wide = std::max(1.0, static_cast<double>(img.width()) / std::max(1, img.height()) / (16.0 / 9.0));
+    job.frame = facetrack::toRgbFrame(img, static_cast<int>(std::lround(1280 * wide)));
+    job.detectWidth = static_cast<int>(std::lround(m_faceSettings.referenceDetectWidth * wide));
     job.embeddings = embeddings;
     job.probeU = probeU;
     job.probeV = probeV;

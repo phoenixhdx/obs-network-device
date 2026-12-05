@@ -1,0 +1,106 @@
+#include "core/kandao-panorama-hub.hpp"
+
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QThread>
+
+#include <vector>
+
+namespace netdev {
+
+KandaoPanoramaHub &KandaoPanoramaHub::instance()
+{
+    static KandaoPanoramaHub hub;
+    return hub;
+}
+
+KandaoPanoramaHub::KandaoPanoramaHub()
+{
+    // demandChanged has to reach the dock on the UI thread even if the first caller is
+    // an OBS thread.
+    if (QCoreApplication *app = QCoreApplication::instance()) {
+        if (thread() != app->thread()) {
+            moveToThread(app->thread());
+        }
+    }
+}
+
+void KandaoPanoramaHub::publish(const QImage &panorama)
+{
+    if (panorama.isNull()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_last = panorama;
+    ++m_count;
+    // Under the lock: unsubscribe() (a source being destroyed) waits for the callbacks.
+    for (const auto &kv : m_subscribers) {
+        kv.second(panorama);
+    }
+}
+
+QImage KandaoPanoramaHub::lastPanorama() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_last;
+}
+
+uint64_t KandaoPanoramaHub::panoramaCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_count;
+}
+
+int KandaoPanoramaHub::subscribe(Subscriber cb)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const int id = m_nextId++;
+    m_subscribers.emplace(id, std::move(cb));
+    return id;
+}
+
+void KandaoPanoramaHub::unsubscribe(int id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_subscribers.erase(id);
+}
+
+void KandaoPanoramaHub::addDemand()
+{
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        changed = ++m_demand == 1;
+    }
+    if (changed) {
+        notifyDemand(true);
+    }
+}
+
+void KandaoPanoramaHub::removeDemand()
+{
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_demand > 0) {
+            changed = --m_demand == 0;
+        }
+    }
+    if (changed) {
+        notifyDemand(false);
+    }
+}
+
+bool KandaoPanoramaHub::demanded() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_demand > 0;
+}
+
+void KandaoPanoramaHub::notifyDemand(bool demanded)
+{
+    // Queued: delivered on the hub's (UI) thread, never inside an OBS callback.
+    QMetaObject::invokeMethod(this, [this, demanded]() { emit demandChanged(demanded); }, Qt::QueuedConnection);
+}
+
+} // namespace netdev

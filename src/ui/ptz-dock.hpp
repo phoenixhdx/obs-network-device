@@ -101,6 +101,7 @@ private slots:
     // Unified Console & Kandao 360 Live / Audio DOA
     void onOpenSettingsClicked();
     void onKandaoLiveToggled(bool enabled);
+    void onKandaoSourceDemand(bool demanded);
     void onAssistModeChanged(int index);
     void onKandaoLivePanoramaReady(const QImage &pano);
     void onKandaoAudioUpdated(const KandaoAudioEvent &ev);
@@ -146,6 +147,8 @@ private:
     CameraPtzProfile m_activeProfile;
     QImage m_activePanoramaImage;
     QImage m_kandaoLivePanoramaImage;
+    // The live stream is on only because a "Kandao 360° (panoramica)" source is showing.
+    bool m_kandaoLiveForSource = false;
     KandaoAudioEvent m_lastKandaoAudio;
     PtzPosition m_currentPos;
     bool m_hasCurrentPos = false;

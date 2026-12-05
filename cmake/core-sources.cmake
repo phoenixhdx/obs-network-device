@@ -15,6 +15,8 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/core/fisheye-stitcher.cpp
   ${NETDEV_ROOT}/src/core/kandao-client.hpp
   ${NETDEV_ROOT}/src/core/kandao-client.cpp
+  ${NETDEV_ROOT}/src/core/kandao-panorama-hub.hpp
+  ${NETDEV_ROOT}/src/core/kandao-panorama-hub.cpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.hpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.cpp
   ${NETDEV_ROOT}/src/onvif/ws-discovery.hpp
