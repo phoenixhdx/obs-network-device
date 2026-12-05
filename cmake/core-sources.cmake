@@ -19,6 +19,8 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/core/kandao-panorama-hub.cpp
   ${NETDEV_ROOT}/src/core/kandao-discovery.hpp
   ${NETDEV_ROOT}/src/core/kandao-discovery.cpp
+  ${NETDEV_ROOT}/src/core/kandao-app-api.hpp
+  ${NETDEV_ROOT}/src/core/kandao-app-api.cpp
   ${NETDEV_ROOT}/src/core/mdns-browser.hpp
   ${NETDEV_ROOT}/src/core/mdns-browser.cpp
   ${NETDEV_ROOT}/src/mcp/mcp-server.hpp

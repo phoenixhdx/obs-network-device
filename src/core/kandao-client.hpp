@@ -94,6 +94,7 @@ signals:
     void connectionStatusChanged(const QString &status);
     void livePanoramaReady(const QImage &panorama);
     void audioAngleUpdated(const KandaoAudioEvent &event);
+    void appEvent(const QJsonObject &event); // every event of the app's SSE stream
     void zoneSuggested(const KandaoAudioZone &zone);
     void zoneTriggered(const KandaoAudioZone &zone);
 

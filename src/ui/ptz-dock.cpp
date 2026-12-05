@@ -129,6 +129,8 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
             this, &PtzDockWidget::onKandaoSourceDemand);
     connect(&m_kandao, &KandaoClient::audioAngleUpdated,
             this, &PtzDockWidget::onKandaoAudioUpdated);
+    connect(&m_kandao, &KandaoClient::appEvent, this,
+            [](const QJsonObject &ev) { ObsWebSocketBridge::instance().emitKandaoAppEvent(ev); });
     connect(&m_kandao, &KandaoClient::zoneSuggested,
             this, &PtzDockWidget::onKandaoZoneSuggested);
     connect(&m_kandao, &KandaoClient::zoneTriggered,

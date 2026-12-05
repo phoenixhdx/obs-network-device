@@ -29,6 +29,8 @@ public:
     void shutdown();
 
     void emitKandaoAudioEvent(const KandaoAudioEvent &ev);
+    // Every event of the console's Kandao (its SSE stream), as vendor event kandao_app_event.
+    void emitKandaoAppEvent(const QJsonObject &ev);
 
     // The same requests for the MCP server (src/mcp): tool definitions with JSON Schema,
     // a call (any thread but the UI one, like obs-websocket's) and the agent instructions.

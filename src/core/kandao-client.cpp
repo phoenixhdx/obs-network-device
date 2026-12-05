@@ -264,6 +264,7 @@ void KandaoClient::processSseLine(const QByteArray &line)
 
     const QJsonDocument doc = QJsonDocument::fromJson(payload);
     if (!doc.isObject()) return;
+    emit appEvent(doc.object());
 
     double angle = 0.0;
     bool speaking = true;

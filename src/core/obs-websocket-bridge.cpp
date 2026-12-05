@@ -1,6 +1,7 @@
 #include "core/obs-websocket-bridge.hpp"
 
 #include "core/device-registry.hpp"
+#include "core/kandao-app-api.hpp"
 #include "core/kandao-client.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "core/obs-websocket-api.h"
@@ -13,11 +14,14 @@
 #include <obs.h>
 
 #include <QBuffer>
+#include <QDateTime>
+#include <QImage>
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <chrono>
@@ -236,6 +240,7 @@ const char *const kWorkflow[] = {
     "7) Para encuadrar algo visto en la referencia usa 'refcam_aim_point' (centrar) o 'refcam_aim_box' (centrar y ajustar el zoom al recuadro).",
     "8) Para seguir a una persona usa 'face_track_start' con el u,v de su rostro; consulta 'face_track_status' (aiming -> acquiring -> tracking) y termina con 'face_track_stop'.",
     "9) En una reunion con la Kandao como referencia, 'face_track_follow_speaker' con enabled=true hace que la PTZ siga sola a quien habla.",
+    "10) Kandao: 'kandao_list_devices' encuentra las Kandao de la red; 'kandao_get_controls' / 'kandao_set_controls' leen y cambian cada control de hardware; 'kandao_app_status' / 'kandao_set_config' la transmision; 'kandao_snapshot' ve cada camara; 'kandao_events' sigue sus eventos.",
 };
 
 // "double (requerido, 0..1) - ..." as describe_capabilities has always shown the parameters.
@@ -864,6 +869,403 @@ void handleFaceTrackStatus(obs_data_t *, obs_data_t *resp, void *)
     writeJsonToObsData(out, resp);
 }
 
+// ---------------------------------------------------------------------------
+// 8. Kandao: control total de la app Kandao MultiStreamer (todas las Kandao de la red)
+// ---------------------------------------------------------------------------
+QJsonObject requestJson(obs_data_t *req)
+{
+    const char *json = req ? obs_data_get_json(req) : nullptr;
+    return json ? QJsonDocument::fromJson(QByteArray(json)).object() : QJsonObject();
+}
+
+// The Kandao configured in the PTZ console, the default target.
+QString consoleKandaoUrl()
+{
+    QString url;
+    if (g_ctx.dock) {
+        QMetaObject::invokeMethod(
+            g_ctx.dock,
+            [&]() {
+                if (g_ctx.dock) {
+                    url = g_ctx.dock->kandaoStatusJson().value(QStringLiteral("baseUrl")).toString();
+                }
+            },
+            Qt::BlockingQueuedConnection);
+    }
+    return url;
+}
+
+bool resolveKandao(const QJsonObject &args, QString &baseUrl, obs_data_t *resp)
+{
+    QString err;
+    baseUrl = KandaoDirectory::instance().resolve(args.value(QStringLiteral("device")).toString(), consoleKandaoUrl(), &err);
+    if (baseUrl.isEmpty()) {
+        writeJsonToObsData(errorJson(err), resp);
+        return false;
+    }
+    return true;
+}
+
+// The app's answer as ours: {ok, device, ...its fields} or {ok:false, error, device}.
+void writeKandaoResult(const KandaoHttpResult &r, const QString &baseUrl, obs_data_t *resp,
+                       const QJsonObject &extra = QJsonObject())
+{
+    QJsonObject out = r.json;
+    if (!r.ok || (out.contains(QStringLiteral("error")) && !out.value(QStringLiteral("ok")).toBool())) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), r.error.isEmpty() ? out.value(QStringLiteral("error")).toString() : r.error);
+    } else {
+        out.insert(QStringLiteral("ok"), true);
+    }
+    out.insert(QStringLiteral("device"), baseUrl);
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+        out.insert(it.key(), it.value());
+    }
+    writeJsonToObsData(out, resp);
+}
+
+QJsonObject deviceJson(const KandaoDevice &d)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), d.name);
+    o.insert(QStringLiteral("baseUrl"), d.baseUrl);
+    o.insert(QStringLiteral("cameras"), QJsonArray::fromStringList(d.cameras));
+    o.insert(QStringLiteral("onvifUrl"), d.onvifUrl);
+    return o;
+}
+
+void handleKandaoListDevices(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    if (a.value(QStringLiteral("scan")).toBool(true)) {
+        KandaoAppApi::discover(std::clamp(a.value(QStringLiteral("timeoutMs")).toInt(2500), 500, 10000));
+    }
+    const QString console = KandaoAppApi::normalizeBaseUrl(consoleKandaoUrl());
+    if (!console.isEmpty()) {
+        KandaoDevice d;
+        d.baseUrl = console;
+        KandaoDirectory::instance().remember(d);
+    }
+    QJsonArray list;
+    for (const KandaoDevice &d : KandaoDirectory::instance().devices()) {
+        QJsonObject o = deviceJson(d);
+        o.insert(QStringLiteral("usedByPtzConsole"), d.baseUrl == console);
+        list.append(o);
+    }
+    QJsonObject out;
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("count"), list.size());
+    out.insert(QStringLiteral("devices"), list);
+    writeJsonToObsData(out, resp);
+}
+
+void handleKandaoAppStatus(obs_data_t *req, obs_data_t *resp, void *)
+{
+    QString base;
+    if (!resolveKandao(requestJson(req), base, resp)) return;
+    const KandaoHttpResult r = KandaoAppApi::get(base, QStringLiteral("/api/status"));
+    KandaoDevice d;
+    if (r.ok && KandaoDiscovery::parseStatus(r.json, d)) {
+        d.baseUrl = base;
+        KandaoDirectory::instance().remember(d);
+    }
+    writeKandaoResult(r, base, resp);
+}
+
+void handleKandaoGetControls(obs_data_t *req, obs_data_t *resp, void *)
+{
+    QString base;
+    if (!resolveKandao(requestJson(req), base, resp)) return;
+    writeKandaoResult(KandaoAppApi::get(base, QStringLiteral("/api/kandao/state"), 8000), base, resp);
+}
+
+void handleKandaoSetControls(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const QJsonObject params = KandaoAppApi::pick(a, KandaoAppApi::controlKeys());
+    if (params.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Indica al menos un control: %1.")
+                                         .arg(KandaoAppApi::controlKeys().join(QStringLiteral(", ")))),
+                           resp);
+        return;
+    }
+    const KandaoHttpResult r = KandaoAppApi::post(base, QStringLiteral("/api/kandao/param"), params);
+    // Each control answers "ok" or why not ("hidl_err:..."): ok only if all of them took.
+    QJsonObject extra;
+    const QJsonObject applied = r.json.value(QStringLiteral("applied")).toObject();
+    QJsonArray failed;
+    for (auto it = applied.begin(); it != applied.end(); ++it) {
+        if (it.value().toString() != QLatin1String("ok")) {
+            failed.append(it.key());
+        }
+    }
+    extra.insert(QStringLiteral("failed"), failed);
+    writeKandaoResult(r, base, resp, extra);
+}
+
+void handleKandaoInvokeHidl(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const QString method = a.value(QStringLiteral("method")).toString().trimmed();
+    if (method.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Falta 'method' (ver hidlMethods en kandao_get_controls).")), resp);
+        return;
+    }
+    // args: a JSON array, as text (obs-websocket cannot carry arrays of plain values).
+    QJsonArray args;
+    const QJsonValue av = a.value(QStringLiteral("args"));
+    if (av.isString() && !av.toString().trimmed().isEmpty()) {
+        const QJsonDocument doc = QJsonDocument::fromJson(av.toString().toUtf8());
+        if (!doc.isArray()) {
+            writeJsonToObsData(errorJson(QStringLiteral("'args' debe ser un arreglo JSON, por ejemplo \"[1]\".")), resp);
+            return;
+        }
+        args = doc.array();
+    } else if (av.isArray()) {
+        args = av.toArray();
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("method"), method);
+    body.insert(QStringLiteral("args"), args);
+    writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/kandao/invoke"), body), base, resp);
+}
+
+void handleKandaoSetConfig(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    QJsonObject body = KandaoAppApi::pick(a, KandaoAppApi::configKeys());
+    if (body.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Indica al menos un ajuste: %1.")
+                                         .arg(KandaoAppApi::configKeys().join(QStringLiteral(", ")))),
+                           resp);
+        return;
+    }
+    body.insert(QStringLiteral("apply"), a.value(QStringLiteral("apply")).toBool(true));
+    writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/config"), body, 15000), base, resp);
+}
+
+void handleKandaoStreaming(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const bool run = a.value(QStringLiteral("running")).toBool();
+    const KandaoHttpResult r =
+        KandaoAppApi::post(base, run ? QStringLiteral("/api/start") : QStringLiteral("/api/stop"), QJsonObject());
+    QJsonObject extra;
+    extra.insert(QStringLiteral("running"), run);
+    writeKandaoResult(r, base, resp, extra);
+}
+
+void handleKandaoClock(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    if (a.value(QStringLiteral("sync")).toBool()) {
+        const KandaoHttpResult s = KandaoAppApi::post(base, QStringLiteral("/api/clock/sync"), QJsonObject(), 10000);
+        if (!s.ok) {
+            writeKandaoResult(s, base, resp);
+            return;
+        }
+    }
+    const qint64 sent = QDateTime::currentMSecsSinceEpoch();
+    const KandaoHttpResult r = KandaoAppApi::get(base, QStringLiteral("/api/clock?clientSendMs=%1").arg(sent));
+    const qint64 recv = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject extra;
+    extra.insert(QStringLiteral("localSendMs"), sent);
+    extra.insert(QStringLiteral("localRecvMs"), recv);
+    extra.insert(QStringLiteral("rttMs"), recv - sent);
+    writeKandaoResult(r, base, resp, extra);
+}
+
+void handleKandaoEvents(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const KandaoHttpResult r = KandaoAppApi::get(base, QStringLiteral("/api/kandao/events"));
+    if (!r.ok) {
+        writeKandaoResult(r, base, resp);
+        return;
+    }
+    const double since = a.value(QStringLiteral("sinceEpochMs")).toDouble(0.0);
+    QStringList types;
+    for (const QString &t : a.value(QStringLiteral("types")).toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        types.append(t.trimmed().toUpper());
+    }
+    const int limit = std::clamp(a.value(QStringLiteral("limit")).toInt(50), 1, 500);
+    QJsonArray all;
+    double last = since;
+    for (const QJsonValue &v : r.json.value(QStringLiteral("events")).toArray()) {
+        const QJsonObject ev = v.toObject();
+        const double t = ev.value(QStringLiteral("epochMs")).toDouble();
+        if (t <= since || (!types.isEmpty() && !types.contains(ev.value(QStringLiteral("type")).toString()))) {
+            continue;
+        }
+        all.append(ev);
+        last = std::max(last, t);
+    }
+    QJsonArray out;
+    for (int i = std::max(0, static_cast<int>(all.size()) - limit); i < all.size(); ++i) {
+        out.append(all[i]);
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("ok"), true);
+    o.insert(QStringLiteral("device"), base);
+    o.insert(QStringLiteral("count"), out.size());
+    o.insert(QStringLiteral("events"), out);
+    o.insert(QStringLiteral("lastEpochMs"), last);
+    writeJsonToObsData(o, resp);
+}
+
+void handleKandaoEventsSubscribe(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    QJsonObject body;
+    body.insert(QStringLiteral("callbacks"), a.value(QStringLiteral("callbacks")).toBool(true));
+    body.insert(QStringLiteral("pollAudio"), a.value(QStringLiteral("pollAudio")).toBool(false));
+    body.insert(QStringLiteral("intervalMs"), std::clamp(a.value(QStringLiteral("intervalMs")).toInt(500), 50, 10000));
+    writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/kandao/events/subscribe"), body), base, resp);
+}
+
+void handleKandaoPresets(obs_data_t *req, obs_data_t *resp, void *)
+{
+    QString base;
+    if (!resolveKandao(requestJson(req), base, resp)) return;
+    writeKandaoResult(KandaoAppApi::get(base, QStringLiteral("/api/kandao/presets")), base, resp);
+}
+
+void handleKandaoPresetSave(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    QJsonObject body;
+    body.insert(QStringLiteral("id"), a.value(QStringLiteral("id")).toString());
+    body.insert(QStringLiteral("name"), a.value(QStringLiteral("name")).toString());
+    body.insert(QStringLiteral("captureCurrent"), a.value(QStringLiteral("captureCurrent")).toBool(true));
+    body.insert(QStringLiteral("params"),
+                KandaoAppApi::pick(a.value(QStringLiteral("params")).toObject(), KandaoAppApi::controlKeys()));
+    const KandaoHttpResult r = KandaoAppApi::post(base, QStringLiteral("/api/kandao/presets"), body);
+    QJsonObject extra;
+    extra.insert(QStringLiteral("preset"), r.json);
+    writeKandaoResult(r, base, resp, extra);
+}
+
+void handleKandaoPresetApplyOrDelete(obs_data_t *req, obs_data_t *resp, bool apply)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    QString id = a.value(QStringLiteral("id")).toString().trimmed();
+    const QString name = a.value(QStringLiteral("name")).toString().trimmed();
+    if (id.isEmpty() && !name.isEmpty()) {
+        const KandaoHttpResult list = KandaoAppApi::get(base, QStringLiteral("/api/kandao/presets"));
+        for (const QJsonValue &v : list.json.value(QStringLiteral("presets")).toArray()) {
+            if (v.toObject().value(QStringLiteral("name")).toString().compare(name, Qt::CaseInsensitive) == 0) {
+                id = v.toObject().value(QStringLiteral("id")).toString();
+                break;
+            }
+        }
+    }
+    if (id.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Preset no encontrado: indica 'id' o 'name' (ver kandao_presets).")), resp);
+        return;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("id"), id);
+    const KandaoHttpResult r = KandaoAppApi::post(
+        base, apply ? QStringLiteral("/api/kandao/presets/apply") : QStringLiteral("/api/kandao/presets/delete"), body);
+    QJsonObject extra;
+    extra.insert(QStringLiteral("id"), id);
+    writeKandaoResult(r, base, resp, extra);
+}
+
+void handleKandaoPresetApply(obs_data_t *req, obs_data_t *resp, void *)
+{
+    handleKandaoPresetApplyOrDelete(req, resp, true);
+}
+
+void handleKandaoPresetDelete(obs_data_t *req, obs_data_t *resp, void *)
+{
+    handleKandaoPresetApplyOrDelete(req, resp, false);
+}
+
+void handleKandaoLogs(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const KandaoHttpResult r = KandaoAppApi::get(base, QStringLiteral("/api/logs"));
+    if (!r.ok) {
+        writeKandaoResult(r, base, resp);
+        return;
+    }
+    const QJsonArray logs = r.json.value(QStringLiteral("logs")).toArray();
+    const int tail = std::clamp(a.value(QStringLiteral("tail")).toInt(100), 1, 2000);
+    QJsonArray out;
+    for (int i = std::max(0, static_cast<int>(logs.size()) - tail); i < logs.size(); ++i) {
+        out.append(logs[i]);
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("ok"), true);
+    o.insert(QStringLiteral("device"), base);
+    o.insert(QStringLiteral("total"), logs.size());
+    o.insert(QStringLiteral("logs"), out);
+    writeJsonToObsData(o, resp);
+}
+
+void handleKandaoSnapshot(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    QString cam = a.value(QStringLiteral("camera")).toString().trimmed();
+    if (cam.isEmpty()) {
+        cam = QStringLiteral("0");
+    }
+    cam.remove(QRegularExpression(QStringLiteral("[^0-9A-Za-z_-]")));
+    const KandaoHttpResult r = KandaoAppApi::get(base, QStringLiteral("/snapshot/%1.jpg").arg(cam), 8000);
+    if (!r.ok) {
+        writeKandaoResult(r, base, resp);
+        return;
+    }
+    const QImage img = QImage::fromData(r.body, "JPEG");
+    int w = 0, h = 0;
+    const QByteArray jpg = encodeImageToJpeg(img, std::clamp(a.value(QStringLiteral("maxWidth")).toInt(1280), 160, 3840),
+                                             a.value(QStringLiteral("quality")).toInt(82), w, h);
+    if (jpg.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("La Kandao devolvio una imagen invalida.")), resp);
+        return;
+    }
+    QJsonObject o;
+    o.insert(QStringLiteral("ok"), true);
+    o.insert(QStringLiteral("device"), base);
+    o.insert(QStringLiteral("camera"), cam);
+    o.insert(QStringLiteral("sourceWidth"), img.width());
+    o.insert(QStringLiteral("sourceHeight"), img.height());
+    o.insert(QStringLiteral("width"), w);
+    o.insert(QStringLiteral("height"), h);
+    const QByteArray ntp = r.headers.value("x-capture-ntp-ms");
+    if (!ntp.isEmpty()) {
+        o.insert(QStringLiteral("captureNtpMs"), ntp.toDouble());
+    }
+    o.insert(QStringLiteral("mimeType"), QStringLiteral("image/jpeg"));
+    const QString b64 = QString::fromLatin1(jpg.toBase64());
+    o.insert(QStringLiteral("imageBase64"), b64);
+    o.insert(QStringLiteral("dataUri"), QStringLiteral("data:image/jpeg;base64,") + b64);
+    writeJsonToObsData(o, resp);
+}
+
 const std::vector<RequestSpec> &requestSpecs()
 {
     const ParamSpec camName{"sourceName", "string", false, "Nombre de la fuente de la camara en OBS. Si se omite usa la primera camara registrada."};
@@ -875,6 +1277,7 @@ const std::vector<RequestSpec> &requestSpecs()
     const auto unit = [](const char *name, const char *desc) { return ParamSpec{name, "number", true, desc, 0.0, 1.0}; };
     const std::vector<const char *> framings{"closeup", "medium", "group"};
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    const ParamSpec kDev{"device", "string", false, "Kandao a usar: su nombre (kandao_list_devices), IP o URL. Si se omite usa la de la consola PTZ o la unica conocida."};
 
     static const std::vector<RequestSpec> specs{
         {"describe_capabilities",
@@ -958,6 +1361,121 @@ const std::vector<RequestSpec> &requestSpecs()
          "Estado del seguimiento de rostros: motor de deteccion y, por PTZ, estado (aiming, acquiring, tracking, searching, lost, paused), encuadre y estadisticas.",
          {}, "{ok, engineReady, engineError?, defaultFraming, startPending, sessions[{name, sourceName, sourceUuid, state, message, framing, groupMembers, stats}], followSpeaker{enabled, available, active, lastAngleDeg, doaBias, seats}}",
          handleFaceTrackStatus, true},
+        // 8. Kandao: control total de la app (cualquier Kandao de la red)
+        {"kandao_list_devices",
+         "Lista las Kandao Meeting Pro con la app Kandao MultiStreamer: las encontradas en la red (mDNS _kandao._tcp/_http._tcp confirmadas con /api/status) y la configurada en la consola PTZ. Los demas pedidos kandao_* aceptan 'device' con su nombre, IP o URL.",
+         {{"scan", "boolean", false, "Buscar en la red antes de responder (defecto true)."},
+          {"timeoutMs", "integer", false, "Tiempo de busqueda (defecto 2500).", 500, 10000}},
+         "{ok, count, devices[{name, baseUrl, cameras[], onvifUrl, usedByPtzConsole}]}", handleKandaoListDevices, true},
+        {"kandao_app_status",
+         "Estado completo de la app en la Kandao: canales que transmite (id de camara, puerto RTSP, resolucion), camaras disponibles, configuracion de transmision, ONVIF, mDNS, reloj NTP.",
+         {kDev}, "{ok, device, channels[], availableCameras[], config{}, onvifUrl, mdnsName, clock{}, ...}", handleKandaoAppStatus, true},
+        {"kandao_get_controls",
+         "Lee el estado de todos los controles de hardware de la Kandao (interfaz HIDL de Kandao): modo de trabajo, EV, FOV lock, mute, espejo, barra panoramica, rotacion, sensibilidad IA, HDMI, tecla Home, foco, datos CV, volumen del sistema, y la lista hidlMethods de metodos invocables.",
+         {kDev}, "{ok, device, params{workMode, evValue, fovLock, muteState, mirrorState, panoramaState, rotationState, aiSensitivityState, hdmiModeEnableSwitch, hdmiResolution, homeKeyEnable, focus, modeValue, cvExternalMode, deviceState, cvData, cvDataText, ...}, systemAudio{}, hidlMethods[]}",
+         handleKandaoGetControls, true},
+        {"kandao_set_controls",
+         "Cambia uno o varios controles de hardware de la Kandao (cada switch del panel de la app). Indica solo los que quieras cambiar. Cada control responde 'ok' o el error de la Kandao en 'applied'; 'failed' lista los que no tomaron.",
+         {kDev,
+          {"workMode", "integer", false, "Modo de trabajo de la Kandao (que arma su cerebro con las camaras): 0 bruto/reposo, 1 panoramico 360, 2 presentacion (una persona, la que habla), 3 seguimiento del orador, 4 cuadricula (varias personas). Numeracion tomada de la app; confirmar con la Kandao real.", 0, 4},
+          {"evValue", "integer", false, "Compensacion de exposicion en medios pasos: -6..6 = -3..+3 EV (sube o baja el brillo de la imagen).", -6, 6},
+          {"fovLock", "integer", false, "1 = bloquear el encuadre actual (la IA deja de mover/recortar la imagen; equivale al 'Screen Lock' del control remoto), 0 = libre.", 0, 1},
+          {"muteState", "integer", false, "1 = silenciar los microfonos de la Kandao a nivel hardware (y su DOA), 0 = activos.", 0, 1},
+          {"sysMicMute", "boolean", false, "Silenciar el microfono a nivel Android (lo que capta la app para el audio AAC del RTSP)."},
+          {"volume", "integer", false, "Volumen del parlante de la Kandao (0..15).", 0, 15},
+          {"mirrorState", "integer", false, "1 = imagen espejada horizontalmente (invierte izquierda/derecha; tambien invierte el sentido del paneo con el control remoto).", 0, 1},
+          {"panoramaState", "integer", false, "1 = mostrar la barra panoramica 360 arriba de la imagen principal de la Kandao (salida propia de Kandao), 0 = ocultarla.", 0, 1},
+          {"rotationState", "integer", false, "1 = rotar la imagen 180 grados (Kandao colgada del techo / invertida), 0 = normal.", 0, 1},
+          {"aiSensitivityState", "integer", false, "Sensibilidad del seguimiento IA (rostro + voz): 0 baja (cambia poco de persona), 1 media, 2 alta (reacciona rapido).", 0, 5},
+          {"focus", "integer", false, "Foco / zoom digital del recorte principal (valor crudo de la Kandao)."},
+          {"modeValue", "integer", false, "Sub-valor del modo de trabajo (valor crudo HIDL; su significado depende del workMode)."},
+          {"hdmiModeEnableSwitch", "integer", false, "1 = habilitar la salida HDMI (modo Pro: la Kandao funciona sola conectada a un monitor), 0 = deshabilitada.", 0, 1},
+          {"hdmiResolution", "integer", false, "Resolucion de la salida HDMI (valor crudo de la Kandao)."},
+          {"homeKeyEnable", "boolean", false, "Habilitar la tecla Home del control remoto / boton fisico (volver al launcher de Kandao)."},
+          {"keyLed", "integer", false, "Estado/brillo de los LED de las teclas fisicas (0 apagados).", 0, 10},
+          {"cvExternalMode", "integer", false, "Modo CV externo: 1 = la vision (deteccion de personas) la comanda un sistema externo por cvCommand en lugar de la IA interna, 0 = interna."},
+          {"cvCommand", "string", false, "Comando de vision por computadora en texto UTF-8 que se envia tal cual al modulo CV de la Kandao (setKandaoHidlCvData)."}},
+         "{ok, device, applied{control: 'ok' | 'hidl_err:...'}, failed[]}", handleKandaoSetControls, false},
+        {"kandao_invoke_hidl",
+         "Invoca cualquier metodo de la interfaz HIDL de la Kandao por nombre (acceso total para lo que no tenga control propio). Los metodos y sus firmas estan en hidlMethods de kandao_get_controls.",
+         {kDev, {"method", "string", true, "Nombre del metodo HIDL, por ejemplo getKandaoHidlDeviceState."},
+          {"args", "string", false, "Argumentos como arreglo JSON en texto, por ejemplo \"[1]\" o \"[]\" (defecto sin argumentos)."}},
+         "{ok, device, method, result}", handleKandaoInvokeHidl, false},
+        {"kandao_set_config",
+         "Cambia la configuracion de transmision de la app (lo de la pestana Configuracion de su web) y por defecto reinicia la transmision para aplicarla. Indica solo lo que cambia; los valores actuales estan en kandao_app_status.config.",
+         {kDev,
+          {"apply", "boolean", false, "Reiniciar la transmision con la configuracion nueva (defecto true)."},
+          {"cameras", "string", false, "Camaras a transmitir, separadas por coma: '0' imagen principal de la Kandao (la que arma su IA), '2' y '3' cada lente fisheye en crudo. Ej. '0,2,3'."},
+          {"basePort", "integer", false, "Puerto RTSP de la primera camara; las demas usan los siguientes.", 1024, 65535},
+          {"resolution", "string", false, "Resolucion de cada canal, 'ANCHOxALTO' (ej. '1920x1080')."},
+          {"strategy", "string", false, "Como abrir varias camaras: 'logical' (una camara logica de Android que entrega todas sincronizadas) o 'separate' (cada camara abierta por separado).", nan, nan, {"logical", "separate"}},
+          {"format", "string", false, "Codificacion de video: H.264 (RTSP, liviano) o MJPEG (mas ancho de banda, sin retardo de codificador).", nan, nan, {"h264", "mjpeg"}},
+          {"bitrateMbps", "number", false, "Bitrate de video por canal en Mbps."},
+          {"fps", "integer", false, "Cuadros por segundo.", 1, 60},
+          {"webPort", "integer", false, "Puerto de la web/API de la app (defecto 8088).", 1024, 65535},
+          {"rtspPort", "integer", false, "Puerto RTSP comun.", 1024, 65535},
+          {"onvifEnabled", "boolean", false, "Publicar la Kandao como camara ONVIF (WS-Discovery)."},
+          {"serviceName", "string", false, "Nombre con que se anuncia por mDNS (lo que muestra kandao_list_devices)."},
+          {"h264Profile", "string", false, "Perfil H.264: baseline (sin cuadros B, menor retardo, maxima compatibilidad), main o high (mejor calidad por bit).", nan, nan, {"baseline", "main", "high"}},
+          {"bitrateMode", "string", false, "Bitrate constante (cbr: estable para la red) o variable (vbr: mejor calidad en escenas quietas).", nan, nan, {"cbr", "vbr"}},
+          {"iFrameIntervalSec", "number", false, "Segundos entre cuadros clave (menos = se engancha mas rapido, mas bitrate)."},
+          {"lowLatencyMode", "boolean", false, "Modo de baja latencia del codificador."},
+          {"rtspQueueSize", "integer", false, "Cuadros en cola por cliente RTSP (menos = menos retardo, mas cortes)."},
+          {"disableStabilization", "boolean", false, "Desactivar la estabilizacion de imagen de Android (agrega retardo y recorta)."},
+          {"lockFpsRange", "boolean", false, "Fijar el rango de FPS del sensor (evita que baje en poca luz)."},
+          {"audioEnabled", "boolean", false, "Agregar la pista de audio AAC a los RTSP."},
+          {"audioSampleRate", "integer", false, "Frecuencia de muestreo del audio (ej. 48000)."},
+          {"audioChannels", "integer", false, "Canales de audio (1 o 2).", 1, 2},
+          {"audioBitrateKbps", "integer", false, "Bitrate del audio en kbps."},
+          {"ntpEnabled", "boolean", false, "Sincronizar el reloj de la Kandao por SNTP (base de los tiempos de captura)."},
+          {"ntpServer", "string", false, "Servidor NTP (defecto pool.ntp.org; mejor el de la red local)."},
+          {"ntpSyncIntervalSec", "integer", false, "Cada cuanto resincronizar el reloj."},
+          {"rtcpSrEnabled", "boolean", false, "Enviar RTCP Sender Reports con la hora NTP de captura (permite medir el retardo del video)."}},
+         "{ok, device, config{}}", handleKandaoSetConfig, false},
+        {"kandao_streaming",
+         "Arranca o detiene la transmision RTSP de la app en la Kandao.",
+         {kDev, {"running", "boolean", true, "true arranca, false detiene."}}, "{ok, device, running}", handleKandaoStreaming, false},
+        {"kandao_clock",
+         "Reloj de la Kandao: su hora NTP, desfase y ultimo sincronismo; con sync=true fuerza una sincronizacion NTP antes. Incluye el tiempo de ida y vuelta medido desde OBS.",
+         {kDev, {"sync", "boolean", false, "Forzar una sincronizacion NTP antes de leer (defecto false)."}},
+         "{ok, device, ntpServer, offsetMs, synced, lastSyncWallMs, localSendMs, localRecvMs, rttMs, ...}", handleKandaoClock, false},
+        {"kandao_events",
+         "Eventos de la Kandao (historial de la app): AUDIO_DOA (direccion de voz), PARAM_SET, HIDL_INVOKE, PRESET_SAVED/APPLIED/DELETED, SYSTEM y los callbacks HIDL. Para seguirlos, llama de nuevo con sinceEpochMs = lastEpochMs.",
+         {kDev, {"sinceEpochMs", "number", false, "Solo eventos posteriores a este instante (epochMs del evento)."},
+          {"types", "string", false, "Tipos a incluir separados por coma, por ejemplo 'AUDIO_DOA,PARAM_SET'."},
+          {"limit", "integer", false, "Maximo de eventos (los mas recientes, defecto 50).", 1, 500}},
+         "{ok, device, count, events[{ts, epochMs, type, data}], lastEpochMs}", handleKandaoEvents, true},
+        {"kandao_events_subscribe",
+         "Configura que eventos genera la Kandao: suscripcion a los callbacks HIDL y sondeo periodico del angulo de voz (AUDIO_DOA).",
+         {kDev, {"callbacks", "boolean", false, "Suscribirse a los callbacks HIDL de la Kandao (defecto true)."},
+          {"pollAudio", "boolean", false, "Leer el DOA periodicamente y emitir AUDIO_DOA (defecto false)."},
+          {"intervalMs", "integer", false, "Periodo del sondeo de audio (defecto 500).", 50, 10000}},
+         "{ok, device, ...}", handleKandaoEventsSubscribe, false},
+        {"kandao_presets",
+         "Lista los presets guardados en la Kandao (combinaciones de controles: modo, EV, FOV lock, espejo, panoramica, rotacion, sensibilidad IA, foco, volumen, comando CV).",
+         {kDev}, "{ok, device, presets[{id, name, params{}}]}", handleKandaoPresets, true},
+        {"kandao_preset_save",
+         "Guarda un preset en la Kandao. Con captureCurrent=true (defecto) toma los controles actuales; 'params' los reemplaza o agrega.",
+         {kDev, {"name", "string", true, "Nombre del preset."},
+          {"id", "string", false, "Id a sobrescribir (si se omite se crea uno nuevo)."},
+          {"captureCurrent", "boolean", false, "Guardar los controles actuales de la Kandao (defecto true)."},
+          {"params", "object", false, "Controles a guardar, con los mismos nombres que kandao_set_controls."}},
+         "{ok, device, preset{id, name, params}}", handleKandaoPresetSave, false},
+        {"kandao_preset_apply", "Aplica un preset guardado en la Kandao (por id o nombre).",
+         {kDev, {"id", "string", false, "Id del preset."}, {"name", "string", false, "Nombre del preset (si no se da el id)."}},
+         "{ok, device, id, preset, applied{}}", handleKandaoPresetApply, false},
+        {"kandao_preset_delete", "Borra un preset guardado en la Kandao (por id o nombre).",
+         {kDev, {"id", "string", false, "Id del preset."}, {"name", "string", false, "Nombre del preset (si no se da el id)."}},
+         "{ok, device, id}", handleKandaoPresetDelete, false},
+        {"kandao_logs", "Ultimas lineas del registro de la app en la Kandao (para diagnosticar camaras, codificador, red, HIDL).",
+         {kDev, {"tail", "integer", false, "Cantidad de lineas (defecto 100).", 1, 2000}}, "{ok, device, total, logs[]}",
+         handleKandaoLogs, true},
+        {"kandao_snapshot",
+         "Captura JPEG de una camara de la Kandao directo de la app (sin OBS): '0' la imagen principal, '2' y '3' cada lente fisheye en crudo. Incluye la hora NTP de captura.",
+         {kDev, {"camera", "string", false, "Id de camara (defecto '0'; ver kandao_app_status.channels)."},
+          {"maxWidth", "integer", false, "Ancho maximo del JPEG (defecto 1280).", 160, 3840}, quality},
+         "{ok, device, camera, sourceWidth, sourceHeight, width, height, captureNtpMs, mimeType, imageBase64, dataUri}",
+         handleKandaoSnapshot, true},
     };
     return specs;
 }
@@ -1081,6 +1599,15 @@ void ObsWebSocketBridge::emitKandaoAudioEvent(const KandaoAudioEvent &ev)
     obs_data_set_string(data, "matchedZoneId", ev.matchedZoneId.toUtf8().constData());
     obs_data_set_int(data, "timestampMs", ev.timestampMs);
     obs_websocket_vendor_emit_event(m_vendor, "kandao_audio_doa", data);
+    obs_data_release(data);
+}
+
+void ObsWebSocketBridge::emitKandaoAppEvent(const QJsonObject &ev)
+{
+    if (!m_vendor) return;
+    obs_data_t *data = obs_data_create_from_json(QJsonDocument(ev).toJson(QJsonDocument::Compact).constData());
+    if (!data) return;
+    obs_websocket_vendor_emit_event(m_vendor, "kandao_app_event", data);
     obs_data_release(data);
 }
 

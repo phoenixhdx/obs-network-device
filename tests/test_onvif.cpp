@@ -2,6 +2,7 @@
 #include "core/kandao-client.hpp"
 #include "core/kandao-panorama-hub.hpp"
 #include "core/kandao-discovery.hpp"
+#include "core/kandao-app-api.hpp"
 #include "core/mdns-browser.hpp"
 #include "core/panorama-builder.hpp"
 #include "core/panorama-store.hpp"
@@ -18,7 +19,9 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QTcpServer>
 #include <QTcpSocket>
+#include <QThread>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -1162,6 +1165,117 @@ void testMcpServer()
 
 } // namespace
 
+// A tiny stand-in for the app's WebServer: answers per path, records the POST bodies.
+class FakeKandaoApp : public QObject {
+public:
+    QTcpServer server{this}; // a child, so it moves to the app thread too
+    QByteArray lastPost;
+    QString lastPath;
+    void begin()
+    {
+        server.listen(QHostAddress::LocalHost, 0);
+        connect(&server, &QTcpServer::newConnection, this, [this]() {
+            QTcpSocket *s = server.nextPendingConnection();
+            connect(s, &QTcpSocket::readyRead, s, [this, s]() {
+                static QByteArray buf;
+                buf += s->readAll();
+                const int he = buf.indexOf("\r\n\r\n");
+                if (he < 0) return;
+                const int cl = buf.toLower().indexOf("content-length: ");
+                const int len = cl >= 0 ? buf.mid(cl + 16, buf.indexOf("\r\n", cl) - cl - 16).toInt() : 0;
+                if (buf.size() < he + 4 + len) return;
+                const QList<QByteArray> rl = buf.left(buf.indexOf("\r\n")).split(' ');
+                lastPath = QString::fromLatin1(rl.value(1));
+                lastPost = buf.mid(he + 4, len);
+                buf.clear();
+                QByteArray body = R"({"error":"Not found"})";
+                QByteArray status = "404 Not Found";
+                QByteArray type = "application/json";
+                QByteArray extra;
+                if (lastPath == QLatin1String("/api/kandao/param")) {
+                    status = "200 OK";
+                    body = R"({"ok":true,"applied":{"evValue":"ok","fovLock":"hidl_err:x"}})";
+                } else if (lastPath.startsWith(QLatin1String("/api/status"))) {
+                    status = "200 OK";
+                    body = R"({"status":"ok","channels":[{"cameraId":"0","port":9000}],"mdnsName":"Sala"})";
+                } else if (lastPath == QLatin1String("/snapshot/2.jpg")) {
+                    status = "200 OK";
+                    type = "image/jpeg";
+                    body = "JPEGDATA";
+                    extra = "X-Capture-NTP-Ms: 1234\r\n";
+                }
+                s->write("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n" + extra +
+                         "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                s->disconnectFromHost();
+            });
+            connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+        });
+    }
+};
+
+void testKandaoAppApi()
+{
+    CHECK(KandaoAppApi::normalizeBaseUrl(QStringLiteral("192.168.1.50")) == QStringLiteral("http://192.168.1.50:8088"));
+    CHECK(KandaoAppApi::normalizeBaseUrl(QStringLiteral("10.0.0.2:9000")) == QStringLiteral("http://10.0.0.2:9000"));
+    CHECK(KandaoAppApi::normalizeBaseUrl(QStringLiteral("http://kandao.local:8088/api/")) == QStringLiteral("http://kandao.local:8088"));
+    CHECK(KandaoAppApi::normalizeBaseUrl(QStringLiteral("  ")).isEmpty());
+
+    const QJsonObject args{{QStringLiteral("device"), QStringLiteral("x")},
+                           {QStringLiteral("evValue"), 2},
+                           {QStringLiteral("cameras"), QStringLiteral("0,2")},
+                           {QStringLiteral("bogus"), 1}};
+    CHECK(KandaoAppApi::pick(args, KandaoAppApi::controlKeys()) == QJsonObject({{QStringLiteral("evValue"), 2}}));
+    CHECK(KandaoAppApi::pick(args, KandaoAppApi::configKeys()) == QJsonObject({{QStringLiteral("cameras"), QStringLiteral("0,2")}}));
+
+    KandaoDirectory &dir = KandaoDirectory::instance();
+    dir.clear();
+    QString err;
+    CHECK(dir.resolve(QString(), QString(), &err).isEmpty() && !err.isEmpty());
+    CHECK(dir.resolve(QString(), QStringLiteral("10.0.0.9"), &err) == QStringLiteral("http://10.0.0.9:8088"));
+    KandaoDevice a;
+    a.name = QStringLiteral("Sala 1");
+    a.baseUrl = QStringLiteral("http://10.0.0.1:8088");
+    KandaoDevice b;
+    b.name = QStringLiteral("Sala 2");
+    b.baseUrl = QStringLiteral("10.0.0.2");
+    dir.remember(a);
+    dir.remember(b);
+    dir.remember(a); // no duplicate
+    CHECK(dir.devices().size() == 2);
+    CHECK(dir.resolve(QStringLiteral("sala 2"), QString()) == QStringLiteral("http://10.0.0.2:8088"));
+    CHECK(dir.resolve(QString(), QString(), &err).isEmpty()); // two known, none named
+    CHECK(dir.resolve(QStringLiteral("Sala 9"), QString(), &err).isEmpty() && err.contains(QStringLiteral("Sala 9")));
+    dir.clear();
+
+    // Over HTTP, the app on another thread (the request blocks this one).
+    QThread appThread;
+    FakeKandaoApp app;
+    app.moveToThread(&appThread);
+    appThread.start();
+    QMetaObject::invokeMethod(&app, [&app]() { app.begin(); }, Qt::BlockingQueuedConnection);
+    const QString base = QStringLiteral("127.0.0.1:%1").arg(app.server.serverPort());
+
+    KandaoHttpResult r = KandaoAppApi::post(base, QStringLiteral("/api/kandao/param"), QJsonObject{{QStringLiteral("evValue"), 2}});
+    CHECK(r.ok && r.status == 200);
+    CHECK(QJsonDocument::fromJson(app.lastPost).object().value(QStringLiteral("evValue")).toInt() == 2);
+    CHECK(r.json.value(QStringLiteral("applied")).toObject().value(QStringLiteral("fovLock")).toString().startsWith(QStringLiteral("hidl_err")));
+
+    r = KandaoAppApi::get(base, QStringLiteral("/api/status"));
+    CHECK(r.ok && r.json.value(QStringLiteral("mdnsName")).toString() == QStringLiteral("Sala"));
+
+    r = KandaoAppApi::get(base, QStringLiteral("/snapshot/2.jpg"));
+    CHECK(r.ok && r.body == "JPEGDATA" && r.headers.value("x-capture-ntp-ms") == "1234");
+
+    r = KandaoAppApi::get(base, QStringLiteral("/api/nope"));
+    CHECK(!r.ok && r.status == 404 && r.error == QStringLiteral("Not found"));
+
+    r = KandaoAppApi::get(QStringLiteral("127.0.0.1:1"), QStringLiteral("/api/status"), 1000);
+    CHECK(!r.ok && r.status == 0 && !r.error.isEmpty());
+
+    appThread.quit();
+    appThread.wait();
+}
+
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
@@ -1180,6 +1294,7 @@ int main(int argc, char *argv[])
     testKandaoPanoramaHub();
     testMdnsAndKandaoDiscovery();
     testMcpServer();
+    testKandaoAppApi();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "%d test check(s) FAILED.\n", g_failures);
