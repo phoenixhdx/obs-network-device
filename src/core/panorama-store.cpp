@@ -95,7 +95,7 @@ PanoramaMeta panoramaMetaFromJson(const QJsonObject &o)
 
     const QJsonArray arr = o.value(QStringLiteral("tiles")).toArray();
     m.tiles.reserve(arr.size());
-    for (const QJsonValue &v : arr) {
+    for (const QJsonValue v : arr) {
         if (v.isObject()) {
             m.tiles.push_back(tileFromJson(v.toObject()));
         }
@@ -162,7 +162,7 @@ bool readProfileJson(const QString &filePath, CameraPtzProfile &out)
 
     out.savedPresets.clear();
     const QJsonArray arr = o.value(QStringLiteral("savedPresets")).toArray();
-    for (const QJsonValue &v : arr) {
+    for (const QJsonValue v : arr) {
         if (v.isObject()) {
             out.savedPresets.push_back(presetFromJson(v.toObject()));
         }

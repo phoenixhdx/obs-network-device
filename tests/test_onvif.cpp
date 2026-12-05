@@ -1,3 +1,5 @@
+#include "core/fisheye-stitcher.hpp"
+#include "core/kandao-client.hpp"
 #include "core/panorama-builder.hpp"
 #include "core/panorama-store.hpp"
 #include "core/stream-options.hpp"
@@ -9,6 +11,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QImage>
+#include <QJsonDocument>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -779,6 +782,83 @@ void testPanoramaAreaZoomMapping()
     CHECK(vRes.image.height() < 335);
 }
 
+void testFisheyeStitcherAndKandaoClient()
+{
+    QImage lens1(320, 240, QImage::Format_RGB32);
+    lens1.fill(QColor(220, 40, 40));
+    QImage lens2(320, 240, QImage::Format_RGB32);
+    lens2.fill(QColor(40, 80, 220));
+
+    FisheyeCalibration cal;
+    cal.outWidth = 640;
+    cal.outHeight = 160;
+    cal.cropTop = 0.25;
+    cal.cropBottom = 0.25;
+    cal.fovDeg = 190.0;
+    cal.blendDeg = 12.0;
+
+    FisheyeStitcher stitcher;
+    stitcher.setCalibration(cal);
+    const QImage pano = stitcher.stitch(lens1, lens2);
+    CHECK(!pano.isNull());
+    CHECK(pano.width() == 640);
+    CHECK(pano.height() == 160);
+
+    const QColor centerColor(pano.pixel(320, 80));
+    CHECK(centerColor.red() > 180 && centerColor.blue() < 80);
+    const QColor edgeColor(pano.pixel(4, 80));
+    CHECK(edgeColor.blue() > 180 && edgeColor.red() < 80);
+
+    CHECK(std::abs(stitcher.normXToAngleDeg(stitcher.angleDegToNormX(135.0)) - 135.0) < 1e-6);
+
+    KandaoClient client;
+    KandaoSettings ks;
+    ks.assistMode = KandaoAssistMode::Auto;
+    ks.holdMs = 500;
+    ks.cooldownMs = 2000;
+    ks.zones.clear();
+    ks.zones.append({QStringLiteral("z_front"), QStringLiteral("Frente"), 340.0, 20.0, QStringLiteral("camA"), QStringLiteral("p1")});
+    ks.zones.append({QStringLiteral("z_right"), QStringLiteral("Derecha"), 80.0, 140.0, QStringLiteral("camB"), QStringLiteral("p2")});
+    client.setSettings(ks);
+
+    CHECK(client.findZoneIndexForAngle(355.0) == 0);
+    CHECK(client.findZoneIndexForAngle(10.0) == 0);
+    CHECK(client.findZoneIndexForAngle(110.0) == 1);
+    CHECK(client.findZoneIndexForAngle(220.0) == -1);
+
+    int triggers = 0;
+    QString lastTriggeredZone;
+    QObject::connect(&client, &KandaoClient::zoneTriggered, [&](const KandaoAudioZone &z) {
+        ++triggers;
+        lastTriggeredZone = z.id;
+    });
+
+    client.evaluateAudioAngle(110.0, true, 0.9, 1000);
+    CHECK(triggers == 0);
+    client.evaluateAudioAngle(112.0, true, 0.9, 1300);
+    CHECK(triggers == 0);
+    client.evaluateAudioAngle(115.0, true, 0.9, 1600);
+    CHECK(triggers == 1);
+    CHECK(lastTriggeredZone == QStringLiteral("z_right"));
+
+    client.evaluateAudioAngle(5.0, true, 0.9, 2200);
+    client.evaluateAudioAngle(5.0, true, 0.9, 2800);
+    CHECK(triggers == 1);
+    client.evaluateAudioAngle(5.0, true, 0.9, 3700);
+    CHECK(triggers == 2);
+    CHECK(lastTriggeredZone == QStringLiteral("z_front"));
+
+    double parsedAngle = 0.0;
+    bool parsedSpeaking = false;
+    double parsedLevel = 0.0;
+    const QJsonDocument sseDoc = QJsonDocument::fromJson(
+        R"({"type":"AUDIO_DOA","data":{"angle":142.5,"speaking":true,"level":0.85}})");
+    CHECK(KandaoClient::parseDoaFromSseJson(sseDoc.object(), parsedAngle, parsedSpeaking, parsedLevel));
+    CHECK(std::abs(parsedAngle - 142.5) < 1e-6);
+    CHECK(parsedSpeaking);
+    CHECK(std::abs(parsedLevel - 0.85) < 1e-6);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -795,6 +875,7 @@ int main(int argc, char *argv[])
     testPanoramaBuilderMapperAndStore();
     testStreamOptionsAndProfilesSerialization();
     testPanoramaAreaZoomMapping();
+    testFisheyeStitcherAndKandaoClient();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "%d test check(s) FAILED.\n", g_failures);

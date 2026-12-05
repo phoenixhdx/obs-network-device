@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "core/device-registry.hpp"
+#include "core/obs-websocket-bridge.hpp"
 #include "plugin-support.h"
 #include "source/network-device-source.hpp"
 #include "ui/device-explorer-dialog.hpp"
@@ -43,6 +44,7 @@ namespace {
 constexpr const char *kPtzDockId = "obs_network_device_ptz_dock";
 
 bool g_frontendExited = false;
+QString g_storageDir;
 QPointer<netdev::PtzDockWidget> g_ptzDock;
 QObject *g_contextMenuFilter = nullptr;
 
@@ -384,6 +386,7 @@ bool obs_module_load(void)
         bfree(cfgPath);
         QDir().mkpath(storageDir);
     }
+    g_storageDir = storageDir;
     auto *ptzDock = new netdev::PtzDockWidget(storageDir, mainWin);
     g_ptzDock = ptzDock;
     obs_frontend_add_dock_by_id(kPtzDockId, obs_module_text("NetworkDevice.PtzDockTitle"), ptzDock);
@@ -416,8 +419,14 @@ bool obs_module_load(void)
     return true;
 }
 
+void obs_module_post_load(void)
+{
+    netdev::ObsWebSocketBridge::instance().initialize(g_storageDir, g_ptzDock);
+}
+
 void obs_module_unload(void)
 {
+    netdev::ObsWebSocketBridge::instance().shutdown();
     cleanupContextMenuFilter();
     if (!g_frontendExited) {
         obs_frontend_remove_event_callback(onFrontendEvent, nullptr);

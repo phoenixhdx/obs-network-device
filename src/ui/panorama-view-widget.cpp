@@ -89,6 +89,27 @@ void PanoramaViewWidget::setMaxOpticalZoom(double maxOpticalZoom)
     update();
 }
 
+void PanoramaViewWidget::setKandaoLiveMode(bool live)
+{
+    m_kandaoLiveMode = live;
+    update();
+}
+
+void PanoramaViewWidget::setAudioZones(const QVector<KandaoAudioZone> &zones, double yawOffsetDeg)
+{
+    m_audioZones = zones;
+    m_yawOffsetDeg = yawOffsetDeg;
+    update();
+}
+
+void PanoramaViewWidget::setAudioDoa(double angleDeg, bool speaking, const QString &suggestedZoneId)
+{
+    m_audioAngleDeg = angleDeg;
+    m_audioSpeaking = speaking;
+    m_suggestedZoneId = suggestedZoneId;
+    update();
+}
+
 QRectF PanoramaViewWidget::computeImageRect() const
 {
     if (m_image.isNull() || m_image.width() <= 0 || m_image.height() <= 0) {
@@ -333,6 +354,51 @@ void PanoramaViewWidget::paintEvent(QPaintEvent *event)
         const QRectF textRect(pt.x() - r, pt.y() - r, r * 2.0, r * 2.0);
         p.drawText(textRect, Qt::AlignCenter, QString::number(visualNumber));
     }
+
+    // Overlay de zonas de audio y radar DOA (Kandao 360 Live)
+    if (m_kandaoLiveMode && imgRect.isValid() && !m_audioZones.isEmpty()) {
+        auto angleToX = [&](double deg) {
+            double rel = std::fmod(deg - m_yawOffsetDeg, 360.0);
+            if (rel < 0.0) rel += 360.0;
+            return imgRect.left() + (rel / 360.0) * imgRect.width();
+        };
+
+        for (const auto &z : m_audioZones) {
+            const bool isSuggested = (!m_suggestedZoneId.isEmpty() && z.id == m_suggestedZoneId);
+            const QColor fill = isSuggested ? QColor(34, 197, 94, 70) : QColor(56, 189, 248, 28);
+            const QColor border = isSuggested ? QColor(34, 197, 94, 210) : QColor(56, 189, 248, 110);
+            const double x0 = angleToX(z.startAngleDeg);
+            const double x1 = angleToX(z.endAngleDeg);
+
+            auto drawBand = [&](double leftX, double rightX) {
+                if (rightX <= leftX) return;
+                const QRectF band(leftX, imgRect.top(), rightX - leftX, imgRect.height());
+                p.fillRect(band, fill);
+                p.setPen(QPen(border, isSuggested ? 2.0 : 1.0));
+                p.drawRect(band);
+                p.setPen(isSuggested ? QColor(220, 252, 231) : QColor(226, 232, 240));
+                p.drawText(band.adjusted(4, 4, -4, -4), Qt::AlignTop | Qt::AlignLeft, z.name);
+            };
+
+            if (x0 <= x1) {
+                drawBand(x0, x1);
+            } else {
+                drawBand(x0, imgRect.right());
+                drawBand(imgRect.left(), x1);
+            }
+        }
+
+        if (m_audioSpeaking) {
+            const double rx = angleToX(m_audioAngleDeg);
+            p.setPen(QPen(QColor(250, 204, 21), 2.5));
+            p.drawLine(QPointF(rx, imgRect.top()), QPointF(rx, imgRect.bottom()));
+            const QRectF tagRect(std::clamp(rx - 28.0, imgRect.left(), imgRect.right() - 56.0),
+                                 imgRect.bottom() - 22.0, 56.0, 18.0);
+            p.fillRect(tagRect, QColor(250, 204, 21, 230));
+            p.setPen(QColor(15, 23, 42));
+            p.drawText(tagRect, Qt::AlignCenter, QStringLiteral("%1°").arg(std::lround(m_audioAngleDeg)));
+        }
+    }
 }
 
 void PanoramaViewWidget::mousePressEvent(QMouseEvent *event)
@@ -340,6 +406,19 @@ void PanoramaViewWidget::mousePressEvent(QMouseEvent *event)
     const QRectF imgRect = computeImageRect();
 
     if (event->button() == Qt::LeftButton) {
+        if (m_kandaoLiveMode && imgRect.isValid() && imgRect.contains(event->position()) && !m_audioZones.isEmpty()) {
+            const double normX = std::clamp((event->position().x() - imgRect.left()) / imgRect.width(), 0.0, 1.0);
+            double deg = std::fmod(normX * 360.0 + m_yawOffsetDeg, 360.0);
+            if (deg < 0.0) deg += 360.0;
+            for (const auto &z : m_audioZones) {
+                if (z.containsAngle(deg)) {
+                    emit audioZoneClicked(z.id);
+                    event->accept();
+                    return;
+                }
+            }
+        }
+
         const int pinIdx = hitTestPresetPin(imgRect, event->position());
         if (pinIdx >= 0) {
             emit presetPinClicked(m_presets.at(pinIdx).id);

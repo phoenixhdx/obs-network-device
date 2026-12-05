@@ -111,7 +111,7 @@ QVector<MediaProfile> deserializeMediaProfiles(const QString &json)
 
     const QJsonArray arr = doc.array();
     out.reserve(arr.size());
-    for (const QJsonValue &val : arr) {
+    for (const QJsonValue val : arr) {
         if (!val.isObject()) {
             continue;
         }
