@@ -2,6 +2,7 @@
 
 #include "plugin-support.h"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <obs.h>
 
@@ -211,6 +212,7 @@ QJsonObject profileToJson(const HdxDeviceProfile &p)
     o.insert(QStringLiteral("name"), p.name);
     o.insert(QStringLiteral("hdxUrl"), p.hdxUrl);
     o.insert(QStringLiteral("passwordOrToken"), p.passwordOrToken);
+    o.insert(QStringLiteral("onvifServiceUrl"), p.onvifServiceUrl);
     o.insert(QStringLiteral("dvi1SrtUrl"), p.dvi1SrtUrl);
     o.insert(QStringLiteral("dvi1SourceName"), p.dvi1SourceName);
     o.insert(QStringLiteral("dvi1BitrateKbps"), p.dvi1BitrateKbps);
@@ -219,6 +221,9 @@ QJsonObject profileToJson(const HdxDeviceProfile &p)
     o.insert(QStringLiteral("dvi2BitrateKbps"), p.dvi2BitrateKbps);
     o.insert(QStringLiteral("srtLatencyMs"), p.srtLatencyMs);
     o.insert(QStringLiteral("enableAudio"), p.enableAudio);
+    o.insert(QStringLiteral("obsCameraSourceName"), p.obsCameraSourceName);
+    o.insert(QStringLiteral("obsPcSourceName"), p.obsPcSourceName);
+    o.insert(QStringLiteral("obsAudioSourceName"), p.obsAudioSourceName);
     return o;
 }
 
@@ -229,6 +234,7 @@ HdxDeviceProfile profileFromJson(const QJsonObject &o)
     p.name = o.value(QStringLiteral("name")).toString();
     p.hdxUrl = o.value(QStringLiteral("hdxUrl")).toString();
     p.passwordOrToken = o.value(QStringLiteral("passwordOrToken")).toString();
+    p.onvifServiceUrl = o.value(QStringLiteral("onvifServiceUrl")).toString();
     p.dvi1SrtUrl = o.value(QStringLiteral("dvi1SrtUrl")).toString();
     p.dvi1SourceName = o.value(QStringLiteral("dvi1SourceName")).toString();
     p.dvi1BitrateKbps = o.value(QStringLiteral("dvi1BitrateKbps")).toInt(4000);
@@ -237,6 +243,9 @@ HdxDeviceProfile profileFromJson(const QJsonObject &o)
     p.dvi2BitrateKbps = o.value(QStringLiteral("dvi2BitrateKbps")).toInt(2000);
     p.srtLatencyMs = o.value(QStringLiteral("srtLatencyMs")).toInt(80);
     p.enableAudio = o.value(QStringLiteral("enableAudio")).toBool(true);
+    p.obsCameraSourceName = o.value(QStringLiteral("obsCameraSourceName")).toString();
+    p.obsPcSourceName = o.value(QStringLiteral("obsPcSourceName")).toString();
+    p.obsAudioSourceName = o.value(QStringLiteral("obsAudioSourceName")).toString();
     if (p.id.isEmpty()) {
         p.id = HdxOutputManager::makeDeviceId(!p.name.isEmpty() ? p.name : p.hdxUrl);
     }
@@ -401,20 +410,184 @@ QString HdxOutputManager::upsertDevice(const HdxDeviceProfile &profile)
     return p.id;
 }
 
+static void removeObsSourceEverywhere(const QString &sourceName)
+{
+    if (sourceName.trimmed().isEmpty()) return;
+    obs_source_t *target = obs_get_source_by_name(sourceName.toUtf8().constData());
+    if (!target) return;
+
+    struct RemoveCtx {
+        obs_source_t *target = nullptr;
+    } rctx{target};
+
+    obs_enum_scenes(
+        [](void *param, obs_source_t *sceneSrc) -> bool {
+            auto *rc = static_cast<RemoveCtx *>(param);
+            obs_scene_t *scene = obs_scene_from_source(sceneSrc);
+            if (!scene) return true;
+            obs_scene_enum_items(
+                scene,
+                [](obs_scene_t *, obs_sceneitem_t *item, void *p2) -> bool {
+                    auto *rc2 = static_cast<RemoveCtx *>(p2);
+                    if (obs_sceneitem_get_source(item) == rc2->target) {
+                        obs_sceneitem_remove(item);
+                    }
+                    return true;
+                },
+                rc);
+            return true;
+        },
+        &rctx);
+
+    obs_source_remove(target);
+    obs_source_release(target);
+}
+
+static bool createOrUpdateObsSourceInCurrentScene(const char *sourceId, const QString &sourceName, obs_data_t *settings)
+{
+    if (sourceName.trimmed().isEmpty() || !settings) return false;
+    obs_source_t *existing = obs_get_source_by_name(sourceName.toUtf8().constData());
+    if (existing) {
+        obs_source_update(existing, settings);
+        obs_source_release(existing);
+        return true;
+    }
+    obs_source_t *created = obs_source_create(sourceId, sourceName.toUtf8().constData(), settings, nullptr);
+    if (!created) return false;
+    obs_source_t *sceneSrc = obs_frontend_get_current_scene();
+    if (sceneSrc) {
+        obs_scene_t *scene = obs_scene_from_source(sceneSrc);
+        if (scene) {
+            obs_scene_add(scene, created);
+        }
+        obs_source_release(sceneSrc);
+    }
+    obs_source_release(created);
+    return true;
+}
+
 void HdxOutputManager::removeDevice(const QString &deviceId)
 {
-    QMutexLocker lk(&m_impl->mutex);
-    if (auto *s1 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi1)) s1->stop();
-    if (auto *s2 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi2)) s2->stop();
-    m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi1));
-    m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi2));
-    for (int i = 0; i < m_impl->devices.size(); ++i) {
-        if (m_impl->devices[i].id == deviceId) {
-            m_impl->devices.removeAt(i);
-            break;
+    QString camName, pcName, audName;
+    {
+        QMutexLocker lk(&m_impl->mutex);
+        if (auto *s1 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi1)) s1->stop();
+        if (auto *s2 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi2)) s2->stop();
+        m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi1));
+        m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi2));
+        for (int i = 0; i < m_impl->devices.size(); ++i) {
+            if (m_impl->devices[i].id == deviceId) {
+                camName = m_impl->devices[i].obsCameraSourceName;
+                pcName = m_impl->devices[i].obsPcSourceName;
+                audName = m_impl->devices[i].obsAudioSourceName;
+                m_impl->devices.removeAt(i);
+                break;
+            }
         }
+        m_impl->save();
     }
-    m_impl->save();
+    // Remove all OBS sources created for this HDX so they vanish from scene & Audio Mixer
+    removeObsSourceEverywhere(camName);
+    removeObsSourceEverywhere(pcName);
+    removeObsSourceEverywhere(audName);
+}
+
+QJsonObject HdxOutputManager::provisionInObs(const QString &deviceId)
+{
+    QJsonObject out;
+    HdxDeviceProfile p;
+    if (!findDevice(deviceId, p)) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), QStringLiteral("Equipo PhoenixHDX no encontrado."));
+        return out;
+    }
+
+    const HdxFullProfile fp = HdxClient::fetchFullProfile(p.hdxUrl, p.passwordOrToken, 5000);
+    if (!fp.ok) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), fp.error);
+        return out;
+    }
+
+    if (!fp.rx.dvi1SrtUrl.isEmpty()) p.dvi1SrtUrl = fp.rx.dvi1SrtUrl;
+    if (!fp.rx.dvi2SrtUrl.isEmpty()) p.dvi2SrtUrl = fp.rx.dvi2SrtUrl;
+    if (fp.rx.srtLatencyMs > 0) p.srtLatencyMs = fp.rx.srtLatencyMs;
+    const QString onvifUrl = !p.onvifServiceUrl.isEmpty() ? p.onvifServiceUrl : fp.onvifServiceUrl;
+    if (p.onvifServiceUrl.isEmpty()) p.onvifServiceUrl = onvifUrl;
+
+    QJsonArray createdList;
+
+    // 1) EagleEye ONVIF Camera (Video + PTZ + Audio in OBS Mixer)
+    if (!fp.cameraRtspUrl.isEmpty()) {
+        const QString camName = QStringLiteral("%1 · Camara EagleEye").arg(p.name);
+        obs_data_t *s = obs_data_create();
+        obs_data_set_string(s, "device_name", camName.toUtf8().constData());
+        obs_data_set_string(s, "device_service_url", onvifUrl.toUtf8().constData());
+        obs_data_set_string(s, "rtsp_uri", fp.cameraRtspUrl.toUtf8().constData());
+        obs_data_set_string(s, "rtsp_transport", "tcp");
+        obs_data_set_string(s, "latency_mode", "ultra");
+        obs_data_set_bool(s, "low_latency", true);
+        obs_data_set_bool(s, "enable_audio", true);
+        obs_data_set_bool(s, "has_ptz", true);
+        obs_data_set_bool(s, "auto_reconnect", true);
+        if (createOrUpdateObsSourceInCurrentScene("network_device_source", camName, s)) {
+            p.obsCameraSourceName = camName;
+            createdList.append(camName);
+        }
+        obs_data_release(s);
+    }
+
+    // 2) Capturadora DVI-In (/api/v1/av/pc)
+    if (fp.pcCaptureEnabled && !fp.pcCaptureRtspUrl.isEmpty()) {
+        const QString pcName = QStringLiteral("%1 · Capturadora DVI-In").arg(p.name);
+        obs_data_t *s = obs_data_create();
+        obs_data_set_string(s, "device_name", pcName.toUtf8().constData());
+        obs_data_set_string(s, "rtsp_uri", fp.pcCaptureRtspUrl.toUtf8().constData());
+        obs_data_set_string(s, "rtsp_transport", "tcp");
+        obs_data_set_string(s, "latency_mode", "ultra");
+        obs_data_set_bool(s, "low_latency", true);
+        obs_data_set_bool(s, "enable_audio", false);
+        obs_data_set_bool(s, "has_ptz", false);
+        obs_data_set_bool(s, "auto_reconnect", true);
+        if (createOrUpdateObsSourceInCurrentScene("network_device_source", pcName, s)) {
+            p.obsPcSourceName = pcName;
+            createdList.append(pcName);
+        }
+        obs_data_release(s);
+    }
+
+    // 3) Dedicated HDX Microphones audio source (/api/v1/av/audio -> OBS Audio Mixer)
+    if (!fp.audioRtspUrl.isEmpty()) {
+        const QString audName = QStringLiteral("%1 · Microfonos HDX").arg(p.name);
+        obs_data_t *s = obs_data_create();
+        obs_data_set_bool(s, "is_local_file", false);
+        obs_data_set_string(s, "input", fp.audioRtspUrl.toUtf8().constData());
+        obs_data_set_int(s, "buffering_mb", 0);
+        obs_data_set_bool(s, "hw_decode", false);
+        obs_data_set_bool(s, "restart_on_activate", true);
+        if (createOrUpdateObsSourceInCurrentScene("ffmpeg_source", audName, s)) {
+            p.obsAudioSourceName = audName;
+            createdList.append(audName);
+        }
+        obs_data_release(s);
+    }
+
+    upsertDevice(p);
+
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("deviceId"), p.id);
+    out.insert(QStringLiteral("createdSources"), createdList);
+    out.insert(QStringLiteral("cameraRtspUrl"), fp.cameraRtspUrl);
+    out.insert(QStringLiteral("pcCaptureEnabled"), fp.pcCaptureEnabled);
+    out.insert(QStringLiteral("pcCaptureRtspUrl"), fp.pcCaptureRtspUrl);
+    out.insert(QStringLiteral("audioRtspUrl"), fp.audioRtspUrl);
+    out.insert(QStringLiteral("dvi1SrtUrl"), p.dvi1SrtUrl);
+    out.insert(QStringLiteral("dvi2SrtUrl"), p.dvi2SrtUrl);
+    out.insert(QStringLiteral("dvi2Enabled"), fp.rx.dvi2Enabled);
+    if (!fp.audioMatrix.isEmpty()) {
+        out.insert(QStringLiteral("audioMatrix"), fp.audioMatrix);
+    }
+    return out;
 }
 
 bool HdxOutputManager::start(const QString &deviceId, HdxOutputChannel channel, const HdxOutputConfig &cfg,

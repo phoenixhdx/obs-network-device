@@ -3,6 +3,7 @@
 #include "core/mdns-browser.hpp"
 
 #include <QEventLoop>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkCookie>
@@ -40,6 +41,8 @@ HttpRes runRequest(QNetworkAccessManager &nam, const QString &method, const QUrl
         reply = nam.post(req, payload);
     } else if (method == QLatin1String("PUT")) {
         reply = nam.put(req, payload);
+    } else if (method == QLatin1String("PATCH")) {
+        reply = nam.sendCustomRequest(req, "PATCH", payload);
     } else {
         reply = nam.get(req);
     }
@@ -231,6 +234,128 @@ bool HdxClient::setDvi2Mode(const QString &hostOrUrl, const QString &passwordOrT
         *errorOut = r.error;
     }
     return r.ok;
+}
+
+HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QString &passwordOrToken, int timeoutMs)
+{
+    HdxFullProfile prof;
+    const QString base = normalizeBaseUrl(hostOrUrl);
+    if (base.isEmpty()) {
+        prof.error = QStringLiteral("Falta la IP o URL del equipo PhoenixHDX.");
+        return prof;
+    }
+    prof.baseUrl = base;
+    prof.host = QUrl(base).host();
+
+    QNetworkAccessManager nam;
+    nam.setCookieJar(new QNetworkCookieJar(&nam));
+    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+
+    const HttpRes rxRes =
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx")), {}, bearer, timeoutMs);
+    if (rxRes.ok) {
+        prof.rx = parseRxInfoJson(base, rxRes.json);
+    } else {
+        prof.rx.baseUrl = base;
+        prof.rx.error = rxRes.error;
+    }
+
+    // 1) Camera EagleEye RTSP route (/api/v1/av/camera)
+    const HttpRes camRes =
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/camera")), {}, bearer, timeoutMs);
+    if (camRes.ok) {
+        const QJsonArray routes = camRes.json.value(QStringLiteral("routes")).toArray();
+        for (const QJsonValue v : routes) {
+            const QString path = v.toObject().value(QStringLiteral("path")).toString().trimmed();
+            if (!path.isEmpty()) {
+                prof.cameraRtspUrl = QStringLiteral("rtsp://%1:554/%2").arg(prof.host, path);
+                break;
+            }
+        }
+    }
+    if (prof.cameraRtspUrl.isEmpty() && !prof.host.isEmpty()) {
+        prof.cameraRtspUrl = QStringLiteral("rtsp://%1:554/cam/main").arg(prof.host);
+    }
+    if (!prof.host.isEmpty()) {
+        prof.onvifServiceUrl = QStringLiteral("http://%1:8000/onvif/device_service").arg(prof.host);
+    }
+
+    // 2) Capturadora DVI-In (/api/v1/av/pc)
+    const HttpRes pcRes =
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/pc")), {}, bearer, timeoutMs);
+    if (pcRes.ok) {
+        prof.pcCaptureEnabled = pcRes.json.value(QStringLiteral("stream")).toBool(false);
+        prof.pcCaptureEncoder = pcRes.json.value(QStringLiteral("encoder")).toString();
+        QString pcPath = pcRes.json.value(QStringLiteral("path")).toString().trimmed();
+        if (pcPath.startsWith(QLatin1Char('/'))) pcPath.remove(0, 1);
+        if (pcPath.isEmpty()) pcPath = QStringLiteral("pc");
+        if (prof.pcCaptureEnabled && !prof.host.isEmpty()) {
+            prof.pcCaptureRtspUrl = QStringLiteral("rtsp://%1:554/%2").arg(prof.host, pcPath);
+        }
+    }
+
+    // 3) Audio dedicado (/api/v1/av/audio)
+    const HttpRes audRes =
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/audio")), {}, bearer, timeoutMs);
+    if (audRes.ok) {
+        const int port = audRes.json.value(QStringLiteral("rtspAudioPort")).toInt(554);
+        QString aPath = audRes.json.value(QStringLiteral("rtspAudioPath")).toString().trimmed();
+        if (aPath.startsWith(QLatin1Char('/'))) aPath.remove(0, 1);
+        if (!aPath.isEmpty() && !prof.host.isEmpty()) {
+            prof.audioRtspUrl = QStringLiteral("rtsp://%1:%2/%3").arg(prof.host).arg(port).arg(aPath);
+        }
+        const QJsonObject mediad = audRes.json.value(QStringLiteral("mediad")).toObject();
+        prof.netAudioPort = mediad.value(QStringLiteral("netAudioPort")).toInt(0);
+    }
+
+    // 4) Hardware Audio Matrix Mixer (/api/v1/audio/matrix)
+    const HttpRes matRes = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/audio/matrix")),
+                                      {}, bearer, timeoutMs);
+    if (matRes.ok) {
+        prof.audioMatrix = matRes.json;
+    }
+
+    prof.ok = rxRes.ok || camRes.ok || pcRes.ok || audRes.ok || matRes.ok;
+    if (!prof.ok) {
+        prof.error = !rxRes.error.isEmpty() ? rxRes.error : QStringLiteral("No se pudo conectar a %1").arg(base);
+    }
+    return prof;
+}
+
+QJsonObject HdxClient::getAudioMatrix(const QString &hostOrUrl, const QString &passwordOrToken, int timeoutMs)
+{
+    const QString base = normalizeBaseUrl(hostOrUrl);
+    if (base.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Falta IP/URL HDX.")}};
+    }
+    QNetworkAccessManager nam;
+    nam.setCookieJar(new QNetworkCookieJar(&nam));
+    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const HttpRes r = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/audio/matrix")), {},
+                                 bearer, timeoutMs);
+    QJsonObject out = r.json;
+    out.insert(QStringLiteral("ok"), r.ok);
+    if (!r.ok) out.insert(QStringLiteral("error"), r.error);
+    return out;
+}
+
+QJsonObject HdxClient::setAudioMatrix(const QString &hostOrUrl, const QString &passwordOrToken,
+                                      const QJsonObject &body, bool usePatch, int timeoutMs)
+{
+    const QString base = normalizeBaseUrl(hostOrUrl);
+    if (base.isEmpty()) {
+        return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Falta IP/URL HDX.")}};
+    }
+    QNetworkAccessManager nam;
+    nam.setCookieJar(new QNetworkCookieJar(&nam));
+    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const QString path = usePatch ? QStringLiteral("/api/v1/audio") : QStringLiteral("/api/v1/audio/matrix");
+    const HttpRes r = runRequest(nam, usePatch ? QStringLiteral("PATCH") : QStringLiteral("PUT"), QUrl(base + path),
+                                 body, bearer, timeoutMs);
+    QJsonObject out = r.json;
+    out.insert(QStringLiteral("ok"), r.ok);
+    if (!r.ok) out.insert(QStringLiteral("error"), r.error);
+    return out;
 }
 
 QList<HdxDiscoveredDevice> HdxClient::discover(int timeoutMs)

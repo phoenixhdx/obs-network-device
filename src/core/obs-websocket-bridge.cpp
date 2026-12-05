@@ -1549,6 +1549,114 @@ void handleHdxOutputStop(obs_data_t *req, obs_data_t *resp, void *)
     writeJsonToObsData(HdxOutputManager::instance().statusJson(), resp);
 }
 
+void handleHdxProvisionObs(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    HdxDeviceProfile prof;
+    const bool found = !devQuery.isEmpty() && HdxOutputManager::instance().findDevice(devQuery, prof);
+
+    const QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString(found ? prof.hdxUrl : QString()).trimmed();
+    const QString secret = a.value(QStringLiteral("passwordOrToken")).toString(found ? prof.passwordOrToken : QString()).trimmed();
+    const QString onvifUrl = a.value(QStringLiteral("onvifServiceUrl")).toString(found ? prof.onvifServiceUrl : QString()).trimmed();
+    const QString name = a.value(QStringLiteral("name")).toString(found ? prof.name : QString()).trimmed();
+
+    if (!found && hdxUrl.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Indica 'device' (equipo registrado) o 'hdxUrl' para aprovisionar el PhoenixHDX.")), resp);
+        return;
+    }
+
+    if (!hdxUrl.isEmpty()) prof.hdxUrl = hdxUrl;
+    if (!secret.isEmpty()) prof.passwordOrToken = secret;
+    if (!onvifUrl.isEmpty()) prof.onvifServiceUrl = onvifUrl;
+    if (!name.isEmpty()) {
+        prof.name = name;
+    } else if (prof.name.isEmpty()) {
+        prof.name = !devQuery.isEmpty() ? devQuery : prof.hdxUrl;
+    }
+    const QString targetId = HdxOutputManager::instance().upsertDevice(prof);
+
+    QJsonObject result;
+    auto runProvision = [&]() { result = HdxOutputManager::instance().provisionInObs(targetId); };
+    if (g_ctx.dock) {
+        QMetaObject::invokeMethod(g_ctx.dock, runProvision, Qt::BlockingQueuedConnection);
+    } else {
+        runProvision();
+    }
+    writeJsonToObsData(result, resp);
+}
+
+void handleHdxRemoveDevice(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    if (devQuery.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Falta 'device' (id, nombre o URL del PhoenixHDX a quitar).")), resp);
+        return;
+    }
+    HdxDeviceProfile p;
+    if (!HdxOutputManager::instance().findDevice(devQuery, p)) {
+        writeJsonToObsData(errorJson(QStringLiteral("No se encontro el equipo PhoenixHDX '%1'.").arg(devQuery)), resp);
+        return;
+    }
+    auto runRemove = [&]() { HdxOutputManager::instance().removeDevice(p.id); };
+    if (g_ctx.dock) {
+        QMetaObject::invokeMethod(g_ctx.dock, runRemove, Qt::BlockingQueuedConnection);
+    } else {
+        runRemove();
+    }
+    QJsonObject out = HdxOutputManager::instance().statusJson();
+    out.insert(QStringLiteral("removedDeviceId"), p.id);
+    out.insert(QStringLiteral("removedName"), p.name);
+    writeJsonToObsData(out, resp);
+}
+
+void handleHdxAudioMatrixGet(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString().trimmed();
+    QString secret = a.value(QStringLiteral("passwordOrToken")).toString().trimmed();
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    if (hdxUrl.isEmpty() && !devQuery.isEmpty()) {
+        HdxDeviceProfile p;
+        if (HdxOutputManager::instance().findDevice(devQuery, p)) {
+            hdxUrl = p.hdxUrl;
+            if (secret.isEmpty()) secret = p.passwordOrToken;
+        }
+    }
+    if (hdxUrl.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Indica 'device' o 'hdxUrl' para consultar la matriz de audio del PhoenixHDX.")), resp);
+        return;
+    }
+    writeJsonToObsData(HdxClient::getAudioMatrix(hdxUrl, secret, 5000), resp);
+}
+
+void handleHdxAudioMatrixSet(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString().trimmed();
+    QString secret = a.value(QStringLiteral("passwordOrToken")).toString().trimmed();
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    if (hdxUrl.isEmpty() && !devQuery.isEmpty()) {
+        HdxDeviceProfile p;
+        if (HdxOutputManager::instance().findDevice(devQuery, p)) {
+            hdxUrl = p.hdxUrl;
+            if (secret.isEmpty()) secret = p.passwordOrToken;
+        }
+    }
+    if (hdxUrl.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Indica 'device' o 'hdxUrl' para configurar la matriz de audio del PhoenixHDX.")), resp);
+        return;
+    }
+    const QJsonObject body = a.value(QStringLiteral("body")).toObject();
+    if (body.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Falta el objeto JSON 'body' con los cambios de la matriz o controles de audio.")), resp);
+        return;
+    }
+    const bool usePatch = a.value(QStringLiteral("patch")).toBool(false);
+    writeJsonToObsData(HdxClient::setAudioMatrix(hdxUrl, secret, body, usePatch, 5000), resp);
+}
+
 const std::vector<RequestSpec> &requestSpecs()
 {
     const ParamSpec camName{"sourceName", "string", false, "Nombre de la fuente de la camara en OBS. Si se omite usa la primera camara registrada."};
@@ -1812,6 +1920,34 @@ const std::vector<RequestSpec> &requestSpecs()
          {{"device", "string", false, "Nombre, id o URL del PhoenixHDX (vacio con channel='all' detiene todos)."},
           {"channel", "string", false, "Salida a detener: 'dvi1', 'dvi2' o 'all' (defecto 'all').", nan, nan, {"dvi1", "dvi2", "all"}}},
          "{ok, deviceCount, activeOutputs, devices[]}", handleHdxOutputStop, false},
+        {"hdx_provision_obs",
+         "Aprovisiona en un solo paso un equipo PhoenixHDX en OBS: crea/actualiza la camara EagleEye ONVIF (con audio en el mezclador), la capturadora DVI-In (/api/v1/av/pc), el canal dedicado de microfonos HDX (/api/v1/av/audio en el mezclador) y refresca las URLs SRT de DVI 1 y DVI 2.",
+         {{"device", "string", false, "Nombre, id o URL de un PhoenixHDX ya registrado (opcional si se pasa hdxUrl)."},
+          {"hdxUrl", "string", false, "IP o URL del PhoenixHDX (ej. http://192.168.1.50:8080)."},
+          {"name", "string", false, "Nombre amigable para el equipo y sus fuentes en OBS (opcional)."},
+          {"passwordOrToken", "string", false, "Clave admin o token Bearer del PhoenixHDX (opcional)."},
+          {"onvifServiceUrl", "string", false, "URL ONVIF explicita de la EagleEye (si se omite se deduce de /api/v1/av/camera o puerto 8080/onvif/device_service)."}},
+         "{ok, deviceId, createdSources[], cameraSource, pcSource, audioSource, dvi1SrtUrl, dvi2SrtUrl, audioMatrix{}}",
+         handleHdxProvisionObs, false},
+        {"hdx_remove_device",
+         "Quita un equipo PhoenixHDX registrado: detiene sus salidas SRT (DVI 1 / DVI 2) y elimina de todas las escenas y del mezclador de audio de OBS las fuentes aprovisionadas para ese equipo.",
+         {{"device", "string", true, "Nombre, id o URL del PhoenixHDX a quitar."}},
+         "{ok, removedDeviceId, removedName, deviceCount, activeOutputs, devices[]}",
+         handleHdxRemoveDevice, false},
+        {"hdx_audio_matrix_get",
+         "Lee la matriz de mezcla de audio por hardware del PhoenixHDX (GET /api/v1/audio/matrix): ganancias de entradas/microfonos, ruteos de salida, mutes y niveles.",
+         {{"device", "string", false, "Nombre, id o URL de un PhoenixHDX registrado."},
+          {"hdxUrl", "string", false, "IP o URL del PhoenixHDX (alternativa a 'device')."},
+          {"passwordOrToken", "string", false, "Clave admin o token Bearer del PhoenixHDX (opcional)."}},
+         "{ok, matrix{...}, error?}", handleHdxAudioMatrixGet, true},
+        {"hdx_audio_matrix_set",
+         "Configura la matriz de audio por hardware del PhoenixHDX (PUT /api/v1/audio/matrix) o parametros rapidos de audio/microfono (PATCH /api/v1/audio con patch=true).",
+         {{"device", "string", false, "Nombre, id o URL de un PhoenixHDX registrado."},
+          {"hdxUrl", "string", false, "IP o URL del PhoenixHDX (alternativa a 'device')."},
+          {"passwordOrToken", "string", false, "Clave admin o token Bearer del PhoenixHDX (opcional)."},
+          {"body", "object", true, "Objeto JSON a enviar al endpoint de audio/matriz del PhoenixHDX."},
+          {"patch", "boolean", false, "false usa PUT /api/v1/audio/matrix (defecto); true usa PATCH /api/v1/audio."}},
+         "{ok, matrix{...}, error?}", handleHdxAudioMatrixSet, false},
     };
     return specs;
 }

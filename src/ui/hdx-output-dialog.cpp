@@ -11,6 +11,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -90,8 +91,10 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     connForm->addRow(QStringLiteral("Clave / Token:"), m_secret);
 
     auto *connBtns = new QHBoxLayout();
-    auto *fetchBtn = new QPushButton(QStringLiteral("Consultar URLs SRT (/api/v1/rx)"), connBox);
+    auto *provisionBtn = new QPushButton(QStringLiteral("Aprovisionar todo en OBS (Cam + DVI-In + Audio)"), connBox);
+    auto *fetchBtn = new QPushButton(QStringLiteral("Leer URLs SRT"), connBox);
     m_dvi2ModeBtn = new QPushButton(QStringLiteral("DVI 2 -> Secundaria"), connBox);
+    connBtns->addWidget(provisionBtn);
     connBtns->addWidget(fetchBtn);
     connBtns->addWidget(m_dvi2ModeBtn);
     connForm->addRow(QString(), connBtns);
@@ -178,6 +181,24 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
         if (row >= 0 && m_deviceList->item(row)) {
             loadDeviceIntoForm(m_deviceList->item(row)->data(Qt::UserRole).toString());
         }
+    });
+    connect(provisionBtn, &QPushButton::clicked, this, [this]() {
+        saveCurrentForm();
+        if (m_currentDeviceId.isEmpty()) return;
+        const QJsonObject res = HdxOutputManager::instance().provisionInObs(m_currentDeviceId);
+        if (!res.value(QStringLiteral("ok")).toBool(false)) {
+            m_statusLabel->setText(QStringLiteral("Error aprovisionando HDX: %1").arg(res.value(QStringLiteral("error")).toString()));
+            return;
+        }
+        QStringList created;
+        for (const QJsonValue v : res.value(QStringLiteral("createdSources")).toArray()) {
+            created << v.toString();
+        }
+        m_statusLabel->setText(QStringLiteral("Aprovisionado en OBS (%1): %2")
+                                   .arg(created.size())
+                                   .arg(created.join(QStringLiteral(", "))));
+        refreshObsSourcesCombos();
+        reloadDeviceList(m_currentDeviceId);
     });
     connect(fetchBtn, &QPushButton::clicked, this, &HdxOutputDialog::onFetchFromHdx);
     connect(m_dvi2ModeBtn, &QPushButton::clicked, this, &HdxOutputDialog::onSetDvi2Secondary);

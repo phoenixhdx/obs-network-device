@@ -35,6 +35,22 @@ struct HdxRxInfo {
     QString error;
 };
 
+struct HdxFullProfile {
+    bool ok = false;
+    QString baseUrl;
+    QString host;
+    HdxRxInfo rx;
+    QString cameraRtspUrl;
+    QString onvifServiceUrl;
+    bool pcCaptureEnabled = false;
+    QString pcCaptureRtspUrl;
+    QString pcCaptureEncoder;
+    QString audioRtspUrl;
+    int netAudioPort = 0;
+    QJsonObject audioMatrix;
+    QString error;
+};
+
 /**
  * Synchronous HTTP/HTTPS client for the PhoenixHDX admin API (/api/v1/auth/login,
  * /api/v1/rx, /api/v1/rx/state, /api/v1/screen/dvi2/mode).
@@ -54,6 +70,16 @@ public:
     // Switches DVI 2 mode: "espejo" or "secundaria" (PUT /api/v1/screen/dvi2/mode).
     static bool setDvi2Mode(const QString &hostOrUrl, const QString &passwordOrToken, const QString &mode,
                             QString *errorOut = nullptr, int timeoutMs = 5000);
+
+    // Fetches /api/v1/rx, /api/v1/av/camera, /api/v1/av/pc, /api/v1/av/audio and /api/v1/audio/matrix.
+    static HdxFullProfile fetchFullProfile(const QString &hostOrUrl, const QString &passwordOrToken = {},
+                                           int timeoutMs = 5000);
+
+    // Hardware audio matrix mixer (/api/v1/audio/matrix & PATCH /api/v1/audio).
+    static QJsonObject getAudioMatrix(const QString &hostOrUrl, const QString &passwordOrToken = {},
+                                      int timeoutMs = 5000);
+    static QJsonObject setAudioMatrix(const QString &hostOrUrl, const QString &passwordOrToken,
+                                      const QJsonObject &body, bool usePatch = false, int timeoutMs = 5000);
 
     // Parses a GET /api/v1/rx JSON object into HdxRxInfo (unit-testable without network).
     static HdxRxInfo parseRxInfoJson(const QString &baseUrl, const QJsonObject &obj);

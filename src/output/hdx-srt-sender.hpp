@@ -30,6 +30,7 @@ struct HdxDeviceProfile {
     QString name;
     QString hdxUrl;
     QString passwordOrToken;
+    QString onvifServiceUrl;
     QString dvi1SrtUrl;
     QString dvi1SourceName; // empty = Program
     int dvi1BitrateKbps = 4000;
@@ -38,6 +39,11 @@ struct HdxDeviceProfile {
     int dvi2BitrateKbps = 2000;
     int srtLatencyMs = 80;
     bool enableAudio = true;
+
+    // OBS sources auto-provisioned for this HDX (cleaned up automatically on removeDevice)
+    QString obsCameraSourceName;
+    QString obsPcSourceName;
+    QString obsAudioSourceName;
 };
 
 /**
@@ -56,6 +62,10 @@ public:
     bool findDevice(const QString &idOrNameOrUrl, HdxDeviceProfile &out) const;
     QString upsertDevice(const HdxDeviceProfile &profile);
     void removeDevice(const QString &deviceId);
+
+    // Provisions EagleEye ONVIF camera, DVI-In capture card, dedicated audio input (OBS mixer),
+    // and refreshes DVI 1 / DVI 2 SRT URLs in one step. Must be called on OBS UI thread.
+    QJsonObject provisionInObs(const QString &deviceId);
 
     bool start(const QString &deviceId, HdxOutputChannel channel, const HdxOutputConfig &cfg,
                QString *errorOut = nullptr);

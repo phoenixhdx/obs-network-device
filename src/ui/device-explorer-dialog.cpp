@@ -66,14 +66,23 @@ DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QW
                                  : QStringLiteral("http://%1:%2").arg(host).arg(port);
         m_hdxDevices.insert(id, d);
 
+        // Deduplicate: if this IP was already discovered via ONVIF, replace that row with unified PhoenixHDX row
+        for (int i = m_deviceTree->topLevelItemCount() - 1; i >= 0; --i) {
+            QTreeWidgetItem *it = m_deviceTree->topLevelItem(i);
+            const QString existingId = it->data(0, Qt::UserRole).toString();
+            if (m_devices.contains(existingId) && m_devices.value(existingId).ip.compare(host, Qt::CaseInsensitive) == 0) {
+                delete m_deviceTree->takeTopLevelItem(i);
+            }
+        }
+
         auto *item = new QTreeWidgetItem(m_deviceTree);
         item->setData(0, Qt::UserRole, id);
         item->setText(0, d.name);
         item->setText(1, QStringLiteral("%1:%2").arg(d.host).arg(d.port));
         item->setText(2, QStringLiteral("PhoenixHDX"));
-        item->setText(3, QStringLiteral("Salida DVI 1/2 (SRT)"));
+        item->setText(3, QStringLiteral("Cam + DVI-In + Audio + DVI 1/2"));
         m_scanStatusLabel->setText(
-            QStringLiteral("Escaneando... %1 dispositivo(s) encontrado(s).").arg(m_devices.size() + m_hdxDevices.size()));
+            QStringLiteral("Escaneando... %1 dispositivo(s) encontrado(s).").arg(m_deviceTree->topLevelItemCount()));
     });
 
     if (!initialConfig.deviceServiceUrl.isEmpty()) {
@@ -281,7 +290,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     // Bottom buttons
     auto *btnRow = new QHBoxLayout();
-    m_addHdxOutBtn = new QPushButton(QStringLiteral("Agregar como salida PhoenixHDX (DVI 1/2)..."), this);
+    m_addHdxOutBtn = new QPushButton(QStringLiteral("Agregar PhoenixHDX completo a OBS..."), this);
     m_addHdxOutBtn->setEnabled(false);
     btnRow->addWidget(m_addHdxOutBtn);
     btnRow->addStretch();
@@ -342,6 +351,13 @@ void DeviceExplorerDialog::onScanFinished()
 
 void DeviceExplorerDialog::onDeviceFound(const DiscoveredDevice &device)
 {
+    // If this IP is already listed as a PhoenixHDX appliance, keep the ONVIF metadata silently
+    // without creating a duplicate row in the tree.
+    if (m_hdxDevices.contains(QStringLiteral("hdx:%1").arg(device.ip.toLower()))) {
+        m_devices.insert(device.id, device);
+        return;
+    }
+
     if (m_devices.contains(device.id)) {
         DiscoveredDevice existing = m_devices.value(device.id);
         if (!existing.inspected) {
@@ -481,10 +497,17 @@ void DeviceExplorerDialog::onAddAsHdxOutput()
         p.id = h.id;
         p.name = h.name;
         p.hdxUrl = h.baseUrl;
+        for (auto it = m_devices.constBegin(); it != m_devices.constEnd(); ++it) {
+            if (it.value().ip.compare(h.host, Qt::CaseInsensitive) == 0) {
+                p.onvifServiceUrl = it.value().deviceServiceUrl;
+                break;
+            }
+        }
     } else if (m_devices.contains(id)) {
         const DiscoveredDevice dev = m_devices.value(id);
         p.name = dev.name.isEmpty() ? dev.ip : dev.name;
         p.hdxUrl = QStringLiteral("http://%1:8080").arg(dev.ip);
+        p.onvifServiceUrl = dev.deviceServiceUrl;
         p.id = HdxOutputManager::makeDeviceId(dev.ip);
     } else {
         return;
@@ -493,6 +516,10 @@ void DeviceExplorerDialog::onAddAsHdxOutput()
     HdxDeviceProfile existing;
     QString targetId;
     if (HdxOutputManager::instance().findDevice(p.hdxUrl, existing)) {
+        if (existing.onvifServiceUrl.isEmpty() && !p.onvifServiceUrl.isEmpty()) {
+            existing.onvifServiceUrl = p.onvifServiceUrl;
+            HdxOutputManager::instance().upsertDevice(existing);
+        }
         targetId = existing.id;
     } else {
         targetId = HdxOutputManager::instance().upsertDevice(p);
