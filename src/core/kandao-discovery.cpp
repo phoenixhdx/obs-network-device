@@ -53,7 +53,7 @@ bool KandaoDiscovery::parseStatus(const QJsonObject &st, KandaoDevice &dev)
     dev.onvifUrl = st.value(QStringLiteral("onvifEnabled")).toBool() ? st.value(QStringLiteral("onvifUrl")).toString()
                                                                        : QString();
     dev.cameras.clear();
-    for (const QJsonValue &v : st.value(QStringLiteral("channels")).toArray()) {
+    for (const QJsonValue v : st.value(QStringLiteral("channels")).toArray()) {
         const QString id = v.toObject().value(QStringLiteral("cameraId")).toVariant().toString();
         if (!id.isEmpty()) {
             dev.cameras << id;

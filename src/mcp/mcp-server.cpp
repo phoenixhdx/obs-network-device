@@ -42,7 +42,7 @@ QJsonValue extractImages(const QJsonValue &v, QJsonArray &images)
 {
     if (v.isArray()) {
         QJsonArray out;
-        for (const QJsonValue &x : v.toArray()) {
+        for (const QJsonValue x : v.toArray()) {
             out.append(extractImages(x, images));
         }
         return out;
@@ -81,7 +81,7 @@ QJsonObject mcpToolResultFromJson(const QJsonObject &answer)
     text.insert(QStringLiteral("type"), QStringLiteral("text"));
     text.insert(QStringLiteral("text"), QString::fromUtf8(QJsonDocument(clean).toJson(QJsonDocument::Indented)));
     content.append(text);
-    for (const QJsonValue &img : images) {
+    for (const QJsonValue img : images) {
         content.append(img);
     }
     QJsonObject r;
@@ -227,7 +227,7 @@ void McpServer::onReadyRead(QTcpSocket *s)
             return;
         }
         QByteArray &buf = it->buffer;
-        const int headerEnd = buf.indexOf("\r\n\r\n");
+        const qsizetype headerEnd = buf.indexOf("\r\n\r\n");
         if (headerEnd < 0) {
             if (buf.size() > kMaxHeader) {
                 writeResponse(s, 431, "Request Header Fields Too Large", QByteArray(), "text/plain", false);
@@ -242,7 +242,7 @@ void McpServer::onReadyRead(QTcpSocket *s)
         }
         QHash<QByteArray, QByteArray> headers;
         for (int i = 1; i < lines.size(); ++i) {
-            const int colon = lines[i].indexOf(':');
+            const qsizetype colon = lines[i].indexOf(':');
             if (colon > 0) {
                 headers.insert(lines[i].left(colon).trimmed().toLower(), lines[i].mid(colon + 1).trimmed());
             }
@@ -311,7 +311,7 @@ void McpServer::handleHttp(QTcpSocket *s, const QByteArray &method, const QByteA
     QJsonDocument reply;
     if (doc.isArray()) { // JSON-RPC batch (2025-03-26)
         QJsonArray out;
-        for (const QJsonValue &m : doc.array()) {
+        for (const QJsonValue m : doc.array()) {
             initialize = initialize || m.toObject().value(QStringLiteral("method")).toString() == QLatin1String("initialize");
             const QJsonObject r = handleMessage(m.toObject());
             if (!r.isEmpty()) {

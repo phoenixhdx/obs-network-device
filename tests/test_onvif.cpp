@@ -938,28 +938,28 @@ void testMdnsAndKandaoDiscovery()
     };
     // Answer as NsdManager sends it: PTR + SRV/TXT/A in the additional section, compressed.
     u16(0); u16(0x8400); u16(0); u16(1); u16(0); u16(3);
-    const int typeOff = p.size();
+    const int typeOff = static_cast<int>(p.size());
     label("_http"); label("_tcp");
-    const int localOff = p.size();
+    const int localOff = static_cast<int>(p.size());
     label("local"); p.append('\0');
     u16(12); u16(1); u32(4500);
-    const int rdlenAt = p.size();
+    const int rdlenAt = static_cast<int>(p.size());
     u16(0);
-    const int instOff = p.size();
+    const int instOff = static_cast<int>(p.size());
     label("Kandao-MultiStreamer"); ptr(typeOff);
     p[rdlenAt + 1] = static_cast<char>(p.size() - instOff);
     // SRV
     ptr(instOff); u16(33); u16(0x8001); u32(120);
-    const int srvLen = p.size(); u16(0);
-    const int srvStart = p.size();
+    const int srvLen = static_cast<int>(p.size()); u16(0);
+    const int srvStart = static_cast<int>(p.size());
     u16(0); u16(0); u16(8088);
-    const int hostOff = p.size();
+    const int hostOff = static_cast<int>(p.size());
     label("android-1234"); ptr(localOff);
     p[srvLen + 1] = static_cast<char>(p.size() - srvStart);
     // TXT
     ptr(instOff); u16(16); u16(0x8001); u32(4500);
-    const int txtLen = p.size(); u16(0);
-    const int txtStart = p.size();
+    const int txtLen = static_cast<int>(p.size()); u16(0);
+    const int txtStart = static_cast<int>(p.size());
     label("cameras=0,2,3"); label("basePort=9000"); label("res=1280x720"); label("flag");
     p[txtLen + 1] = static_cast<char>(p.size() - txtStart);
     // A
@@ -1067,9 +1067,9 @@ QByteArray httpExchange(quint16 port, const QByteArray &request)
     while (t.elapsed() < 3000) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         out += sock.readAll();
-        const int he = out.indexOf("\r\n\r\n");
+        const qsizetype he = out.indexOf("\r\n\r\n");
         if (he >= 0) {
-            const int cl = out.indexOf("Content-Length: ");
+            const qsizetype cl = out.indexOf("Content-Length: ");
             const int len = cl >= 0 ? out.mid(cl + 16, out.indexOf("\r\n", cl) - cl - 16).toInt() : 0;
             if (out.size() >= he + 4 + len) {
                 break;
@@ -1179,9 +1179,9 @@ public:
             connect(s, &QTcpSocket::readyRead, s, [this, s]() {
                 static QByteArray buf;
                 buf += s->readAll();
-                const int he = buf.indexOf("\r\n\r\n");
+                const qsizetype he = buf.indexOf("\r\n\r\n");
                 if (he < 0) return;
-                const int cl = buf.toLower().indexOf("content-length: ");
+                const qsizetype cl = buf.toLower().indexOf("content-length: ");
                 const int len = cl >= 0 ? buf.mid(cl + 16, buf.indexOf("\r\n", cl) - cl - 16).toInt() : 0;
                 if (buf.size() < he + 4 + len) return;
                 const QList<QByteArray> rl = buf.left(buf.indexOf("\r\n")).split(' ');

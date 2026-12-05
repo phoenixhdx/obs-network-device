@@ -12,6 +12,7 @@
 #include "plugin-support.h"
 
 #include <obs.h>
+#include <obs-frontend-api.h>
 
 #include <QBuffer>
 #include <QDateTime>
@@ -1103,7 +1104,7 @@ void handleKandaoEvents(obs_data_t *req, obs_data_t *resp, void *)
     const int limit = std::clamp(a.value(QStringLiteral("limit")).toInt(50), 1, 500);
     QJsonArray all;
     double last = since;
-    for (const QJsonValue &v : r.json.value(QStringLiteral("events")).toArray()) {
+    for (const QJsonValue v : r.json.value(QStringLiteral("events")).toArray()) {
         const QJsonObject ev = v.toObject();
         const double t = ev.value(QStringLiteral("epochMs")).toDouble();
         if (t <= since || (!types.isEmpty() && !types.contains(ev.value(QStringLiteral("type")).toString()))) {
@@ -1170,7 +1171,7 @@ void handleKandaoPresetApplyOrDelete(obs_data_t *req, obs_data_t *resp, bool app
     const QString name = a.value(QStringLiteral("name")).toString().trimmed();
     if (id.isEmpty() && !name.isEmpty()) {
         const KandaoHttpResult list = KandaoAppApi::get(base, QStringLiteral("/api/kandao/presets"));
-        for (const QJsonValue &v : list.json.value(QStringLiteral("presets")).toArray()) {
+        for (const QJsonValue v : list.json.value(QStringLiteral("presets")).toArray()) {
             if (v.toObject().value(QStringLiteral("name")).toString().compare(name, Qt::CaseInsensitive) == 0) {
                 id = v.toObject().value(QStringLiteral("id")).toString();
                 break;
@@ -1264,6 +1265,134 @@ void handleKandaoSnapshot(obs_data_t *req, obs_data_t *resp, void *)
     o.insert(QStringLiteral("imageBase64"), b64);
     o.insert(QStringLiteral("dataUri"), QStringLiteral("data:image/jpeg;base64,") + b64);
     writeJsonToObsData(o, resp);
+}
+
+QJsonObject ensureObsOmniSource(const QString &sourceName, const QString &rtspUrl)
+{
+    QJsonObject res;
+    if (sourceName.isEmpty() || rtspUrl.isEmpty()) {
+        res.insert(QStringLiteral("createdOrUpdated"), false);
+        return res;
+    }
+
+    auto applyFn = [&]() {
+        obs_data_t *settings = obs_data_create();
+        obs_data_set_string(settings, "device_name", sourceName.toUtf8().constData());
+        obs_data_set_string(settings, "rtsp_uri", rtspUrl.toUtf8().constData());
+        obs_data_set_string(settings, "rtsp_transport", "tcp");
+        obs_data_set_string(settings, "latency_mode", "ultra");
+        obs_data_set_bool(settings, "low_latency", true);
+        obs_data_set_bool(settings, "enable_audio", true);
+        obs_data_set_bool(settings, "auto_reconnect", true);
+
+        obs_source_t *existing = obs_get_source_by_name(sourceName.toUtf8().constData());
+        if (existing) {
+            obs_source_update(existing, settings);
+            res.insert(QStringLiteral("createdOrUpdated"), true);
+            res.insert(QStringLiteral("action"), QStringLiteral("updated"));
+            res.insert(QStringLiteral("sourceName"), sourceName);
+            const char *uuid = obs_source_get_uuid(existing);
+            if (uuid) res.insert(QStringLiteral("sourceUuid"), QString::fromUtf8(uuid));
+            obs_source_release(existing);
+        } else {
+            obs_source_t *created = obs_source_create("network_device_source",
+                                                      sourceName.toUtf8().constData(), settings, nullptr);
+            if (created) {
+                obs_source_t *sceneSrc = obs_frontend_get_current_scene();
+                if (sceneSrc) {
+                    obs_scene_t *scene = obs_scene_from_source(sceneSrc);
+                    if (scene) {
+                        obs_scene_add(scene, created);
+                    }
+                    obs_source_release(sceneSrc);
+                }
+                res.insert(QStringLiteral("createdOrUpdated"), true);
+                res.insert(QStringLiteral("action"), QStringLiteral("created"));
+                res.insert(QStringLiteral("sourceName"), sourceName);
+                const char *uuid = obs_source_get_uuid(created);
+                if (uuid) res.insert(QStringLiteral("sourceUuid"), QString::fromUtf8(uuid));
+                obs_source_release(created);
+            } else {
+                res.insert(QStringLiteral("createdOrUpdated"), false);
+                res.insert(QStringLiteral("error"), QStringLiteral("No se pudo crear la fuente network_device_source."));
+            }
+        }
+        obs_data_release(settings);
+    };
+
+    if (g_ctx.dock) {
+        QMetaObject::invokeMethod(g_ctx.dock, applyFn, Qt::BlockingQueuedConnection);
+    } else {
+        applyFn();
+    }
+    return res;
+}
+
+void handleKandaoOmniStatus(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    writeKandaoResult(KandaoAppApi::get(base, QStringLiteral("/api/omni/status"), 5000), base, resp);
+}
+
+void handleKandaoOmniStart(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+
+    QJsonObject body;
+    body.insert(QStringLiteral("streamMode"), std::clamp(a.value(QStringLiteral("streamMode")).toInt(1), 1, 4));
+    const double brMbps = std::clamp(a.value(QStringLiteral("bitrateMbps")).toDouble(4.0), 1.0, 15.0);
+    body.insert(QStringLiteral("bitrate"), static_cast<int>(brMbps * 1000000.0));
+    body.insert(QStringLiteral("hostTimeForPts"), a.value(QStringLiteral("hostTimeForPts")).toBool(false));
+
+    const KandaoHttpResult r = KandaoAppApi::post(base, QStringLiteral("/api/omni/start"), body, 12000);
+    if (!r.ok || !r.json.value(QStringLiteral("ok")).toBool(false)) {
+        writeKandaoResult(r, base, resp);
+        return;
+    }
+
+    QJsonObject out = r.json;
+    out.insert(QStringLiteral("device"), base);
+
+    const bool createSrc = a.value(QStringLiteral("createObsSource")).toBool(true);
+    const QString rtspUrl = out.value(QStringLiteral("rtspUrl")).toString().trimmed();
+    if (createSrc && !rtspUrl.isEmpty()) {
+        QString srcName = a.value(QStringLiteral("sourceName")).toString().trimmed();
+        if (srcName.isEmpty()) {
+            srcName = QStringLiteral("Kandao Omni 360");
+        }
+        out.insert(QStringLiteral("obsSource"), ensureObsOmniSource(srcName, rtspUrl));
+    }
+    writeJsonToObsData(out, resp);
+}
+
+void handleKandaoOmniStop(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+
+    QJsonObject body;
+    body.insert(QStringLiteral("resumeLocal"), a.value(QStringLiteral("resumeLocal")).toBool(true));
+    writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/omni/stop"), body, 10000), base, resp);
+}
+
+void handleKandaoOmniCv(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    QString base;
+    if (!resolveKandao(a, base, resp)) return;
+    const QString cmd = a.value(QStringLiteral("command")).toString();
+    if (cmd.isEmpty()) {
+        writeJsonToObsData(errorJson(QStringLiteral("Falta 'command' para enviar a MeetingHost OSC.")), resp);
+        return;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("command"), cmd);
+    writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/omni/cv"), body, 8000), base, resp);
 }
 
 const std::vector<RequestSpec> &requestSpecs()
@@ -1476,6 +1605,28 @@ const std::vector<RequestSpec> &requestSpecs()
           {"maxWidth", "integer", false, "Ancho maximo del JPEG (defecto 1280).", 160, 3840}, quality},
          "{ok, device, camera, sourceWidth, sourceHeight, width, height, captureNtpMs, mimeType, imageBase64, dataUri}",
          handleKandaoSnapshot, true},
+        {"kandao_omni_status",
+         "Consulta el estado del Modo Omni (servidor RTSP 360 nativo de MeetingHost via API OSC :8080): si esta disponible, activo y su URL RTSP.",
+         {kDev}, "{ok, device, oscAvailable, active, streamMode, bitrate, hostTimeForPts, rtspUrl}",
+         handleKandaoOmniStatus, true},
+        {"kandao_omni_start",
+         "Activa el Modo Omni en la Kandao (cosido 360 por hardware MediaTek en MeetingHost con hostTimeForPts=false, ideal para PCs OBS con poca CPU) y opcionalmente crea/actualiza la fuente RTSP en OBS Studio.",
+         {kDev,
+          {"streamMode", "integer", false, "Modo de stream Omni (1 panoramica 360, 2 presentacion, 3 seguimiento orador; defecto 1).", 1, 4},
+          {"bitrateMbps", "number", false, "Bitrate RTSP en Mbps (defecto 4).", 1.0, 15.0},
+          {"hostTimeForPts", "boolean", false, "false usa el reloj interno de la camara para entrega inmediata sin servidor Omni externo (defecto false)."},
+          {"createObsSource", "boolean", false, "Crear o actualizar automaticamente una fuente 'Dispositivo de red' en la escena actual de OBS apuntando al RTSP Omni (defecto true)."},
+          {"sourceName", "string", false, "Nombre de la fuente OBS a crear/actualizar (defecto 'Kandao Omni 360')."}},
+         "{ok, device, active, sessionId, rtspUrl, obsSource{createdOrUpdated, action, sourceName, sourceUuid}}",
+         handleKandaoOmniStart, false},
+        {"kandao_omni_stop",
+         "Detiene el Modo Omni (MeetingHost RTSP) y opcionalmente vuelve a levantar el streaming multi-camara propio de Kandao MultiStreamer.",
+         {kDev, {"resumeLocal", "boolean", false, "Volver a iniciar los 3 canales locales de Kandao MultiStreamer al salir de Omni (defecto true)."}},
+         "{ok, device, active}", handleKandaoOmniStop, false},
+        {"kandao_omni_cv",
+         "Envia un comando CV en texto UTF-8 a traves de la API OSC (:8080) de MeetingHost (util cuando HIDL directo esta bloqueado por SELinux).",
+         {kDev, {"command", "string", true, "Comando CV UTF-8 para camera.execCvCommand."}},
+         "{ok, device, raw}", handleKandaoOmniCv, false},
     };
     return specs;
 }

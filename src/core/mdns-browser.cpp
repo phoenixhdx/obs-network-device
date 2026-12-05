@@ -187,7 +187,7 @@ bool MdnsBrowser::parsePacket(const QByteArray &p, QVector<MdnsRecord> &records)
                 if (s.isEmpty()) {
                     continue;
                 }
-                const int eq = s.indexOf(QLatin1Char('='));
+                const qsizetype eq = s.indexOf(QLatin1Char('='));
                 r.txt.insert((eq < 0 ? s : s.left(eq)).toLower(), eq < 0 ? QString() : s.mid(eq + 1));
             }
             break;

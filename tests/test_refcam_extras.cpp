@@ -342,7 +342,7 @@ void testPersistence()
     CHECK(same);
     refcam::RefPtzMapping m1, m2;
     CHECK(m1.fit(cal, &fov) && m2.fit(back, &fov));
-    double p1, t1, p2, t2;
+    double p1 = 0.0, t1 = 0.0, p2 = 0.0, t2 = 0.0;
     CHECK(m1.refToPtz(0.33, 0.44, 0.0, p1, t1) && m2.refToPtz(0.33, 0.44, 0.0, p2, t2));
     CHECK(std::abs(p1 - p2) < 1e-12 && std::abs(t1 - t2) < 1e-12);
     CHECK(!store.loadCalibration(QStringLiteral("other"), a.cameraKey, QString(), back));
