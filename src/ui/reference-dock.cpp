@@ -525,10 +525,15 @@ void ReferenceDockWidget::onViewClicked(double u, double v, Qt::KeyboardModifier
     if (idx < 0) {
         return;
     }
-    PtzRuntime &r = m_ptzs[idx];
     double pan = 0.0, tilt = 0.0;
+    aimPointAt(idx, u, v, switched, pan, tilt);
+}
+
+bool ReferenceDockWidget::aimPointAt(int idx, double u, double v, bool switched, double &pan, double &tilt)
+{
+    PtzRuntime &r = m_ptzs[idx];
     if (!r.map.refToPtz(u, v, depthBlend(), pan, tilt)) {
-        return;
+        return false;
     }
     pan = std::clamp(pan, -1.0, 1.0);
     tilt = std::clamp(tilt, -1.0, 1.0);
@@ -550,6 +555,7 @@ void ReferenceDockWidget::onViewClicked(double u, double v, Qt::KeyboardModifier
                                                               .arg(tilt, 0, 'f', 3));
                               }
                           });
+    return true;
 }
 
 void ReferenceDockWidget::onViewBox(double u0, double v0, double u1, double v1, Qt::KeyboardModifiers mods)
@@ -563,12 +569,19 @@ void ReferenceDockWidget::onViewBox(double u0, double v0, double u1, double v1, 
     if (idx < 0) {
         return;
     }
-    PtzRuntime &r = m_ptzs[idx];
     refcam::PtzPose out;
     bool zoomValid = false;
+    aimBoxAt(idx, u0, v0, u1, v1, switched, out, zoomValid);
+}
+
+bool ReferenceDockWidget::aimBoxAt(int idx, double u0, double v0, double u1, double v1, bool switched,
+                                   refcam::PtzPose &out, bool &zoomValid)
+{
+    PtzRuntime &r = m_ptzs[idx];
+    zoomValid = false;
     if (!r.map.boxToPtz(refcam::Vec2{u0, v0}, refcam::Vec2{u1, v1}, r.fov.isValid() ? &r.fov : nullptr, depthBlend(),
                         r.hasPose ? r.pose.zoom : 0.0, 0.0, 1.0, out, zoomValid)) {
-        return;
+        return false;
     }
     m_view->setTargetBox(refcam::Vec2{u0, v0}, refcam::Vec2{u1, v1}, true);
     if (!zoomValid) {
@@ -589,6 +602,7 @@ void ReferenceDockWidget::onViewBox(double u0, double v0, double u1, double v1, 
                                                                .arg(out.zoom, 0, 'f', 2)
                                                          : L("RefCam.Dock.MoveFailed").arg(name, err));
                           });
+    return true;
 }
 
 void ReferenceDockWidget::onSetup()

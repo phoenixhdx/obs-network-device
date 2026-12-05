@@ -203,10 +203,15 @@ void ReferenceDockWidget::onReferenceImageForFaces(const QImage &img)
     }
     m_refAspect = static_cast<double>(img.width()) / std::max(1, img.height());
     const double t = now();
-    if (m_holdActive) {
+    if (m_holdActive || m_startPending) {
         if (!m_refJobInFlight) {
             submitReferenceJob(img, false, m_holdU, m_holdV);
         }
+        return;
+    }
+    if (m_externalDetectWanted && !m_refJobInFlight) {
+        m_externalDetectWanted = false;
+        submitReferenceJob(img, false, -1.0, -1.0);
         return;
     }
     bool want = false, emb = false, any = false;
@@ -268,6 +273,7 @@ void ReferenceDockWidget::onFaceResult(const facetrack::FaceJobResult &r)
         // (the hold probe only embeds the face under the cursor).
         m_refFaces = r.faces;
         m_refFacesTime = r.time;
+        ++m_refDetections;
         for (auto &kv : m_faceSessions) {
             kv.second.session->onReferenceFaces(r.time, aspect, m_refFaces);
         }
@@ -575,6 +581,10 @@ void ReferenceDockWidget::onFaceTimer()
         // The detection did not answer in time (engine missing or overloaded): click instead.
         m_startPending = false;
         onViewClicked(m_holdU, m_holdV, m_pendingMods);
+    }
+    if (m_faceSessions.empty() && !m_startPending) {
+        m_faceTimer.stop(); // it was started only for an external start's timeout
+        return;
     }
     for (auto &kv : m_faceSessions) {
         FaceSessionRt &fs = kv.second;

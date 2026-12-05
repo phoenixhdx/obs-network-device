@@ -7,6 +7,8 @@
 #include "core/panorama-store.hpp"
 #include "onvif/onvif-client.hpp"
 #include "ui/ptz-dock.hpp"
+#include "ui/reference-dock.hpp"
+#include "plugin-support.h"
 
 #include <obs.h>
 
@@ -19,8 +21,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
+#include <thread>
 
 namespace netdev {
 
@@ -122,9 +128,64 @@ QString resolveAnySourceUuid(obs_data_t *req, QString &outName)
 struct BridgeContext {
     QString storageBaseDir;
     QPointer<PtzDockWidget> dock;
+    QPointer<ReferenceDockWidget> refDock;
 };
 
 BridgeContext g_ctx;
+
+QJsonObject errorJson(const QString &message)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("ok"), false);
+    o.insert(QStringLiteral("error"), message);
+    return o;
+}
+
+// Runs `fn` on the reference camera dock (UI thread) and waits for its answer, so the agent
+// gets the real result (not calibrated, on Program, no face...) instead of a blind "ok".
+QJsonObject callReferenceDock(const std::function<QJsonObject(ReferenceDockWidget &)> &fn)
+{
+    if (!g_ctx.refDock) {
+        return errorJson(QStringLiteral("Dock de camara de referencia no inicializado."));
+    }
+    QJsonObject out;
+    QMetaObject::invokeMethod(
+        g_ctx.refDock,
+        [&]() {
+            if (g_ctx.refDock) {
+                out = fn(*g_ctx.refDock);
+            }
+        },
+        Qt::BlockingQueuedConnection);
+    return out.isEmpty() ? errorJson(QStringLiteral("Dock de camara de referencia no disponible.")) : out;
+}
+
+// The PTZ of a refcam_* / face_track_* request: sourceUuid, else sourceName (empty = selected).
+QString ptzSelector(obs_data_t *req)
+{
+    const QString uuid = getStringField(req, "sourceUuid").trimmed();
+    return uuid.isEmpty() ? getStringField(req, "sourceName").trimmed() : uuid;
+}
+
+// A normalized image coordinate (0..1) that the request must carry.
+bool requiredUnit(obs_data_t *req, const char *key, double &value, QString &error)
+{
+    if (!req || !obs_data_has_user_value(req, key)) {
+        error = QStringLiteral("Falta el parametro '%1' (0.0 a 1.0).").arg(QString::fromLatin1(key));
+        return false;
+    }
+    value = obs_data_get_double(req, key);
+    if (value < 0.0 || value > 1.0) {
+        error = QStringLiteral("'%1' fuera de rango: %2 (debe ir de 0.0 a 1.0).").arg(QString::fromLatin1(key)).arg(value);
+        return false;
+    }
+    return true;
+}
+
+bool optionalBool(obs_data_t *req, const char *key)
+{
+    return req && obs_data_has_user_value(req, key) && obs_data_get_bool(req, key);
+}
 
 // ---------------------------------------------------------------------------
 // 1. describe_capabilities: manual autodescriptivo pensado para LLMs/agentes
@@ -134,15 +195,18 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
     QJsonObject root;
     root.insert(QStringLiteral("ok"), true);
     root.insert(QStringLiteral("vendor"), QString::fromLatin1(kVendorName));
-    root.insert(QStringLiteral("version"), QStringLiteral("1.1.0"));
+    root.insert(QStringLiteral("version"), QString::fromUtf8(PLUGIN_VERSION));
     root.insert(QStringLiteral("objectOverview"),
                 QStringLiteral("obs-network-device es un plugin de OBS Studio que gestiona camaras IP ONVIF "
                                "con control PTZ (Pan, Tilt, Zoom), mapas panoramicos, presets visuales y "
-                               "asistencia de apuntado por audio 360 grados (Kandao Meeting Pro Dual-Fisheye + DOA). "
+                               "asistencia de apuntado por audio 360 grados (Kandao Meeting Pro Dual-Fisheye + DOA), "
+                               "una camara de referencia fija calibrada contra las PTZ (apuntar a un punto o recuadro "
+                               "de su imagen) y seguimiento automatico de rostros con la PTZ. "
                                "Este vendor de obs-websocket permite a un LLM o agente externo inspeccionar "
                                "las camaras disponibles, tomar capturas JPEG en Base64 para ver la escena en vivo "
                                "y el panorama completo de la sala, mover camaras PTZ, activar presets guardados "
-                               "y consultar o configurar el asistente de audio de la Kandao."));
+                               "consultar o configurar el asistente de audio de la Kandao, apuntar las PTZ desde la "
+                               "camara de referencia y seguir a una persona por su rostro."));
 
     QJsonArray workflow;
     workflow.append(QStringLiteral("1) Llama a 'list_cameras' para conocer las camaras ONVIF/PTZ activas y sus sourceUuid/sourceName."));
@@ -150,6 +214,9 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
     workflow.append(QStringLiteral("3) Usa 'ptz_list_presets' + 'ptz_goto_preset' para ir a encuadres guardados, o 'ptz_move_absolute' con pan [-1..1], tilt [-1..1], zoom [0..1]."));
     workflow.append(QStringLiteral("4) Llama de nuevo a 'capture_snapshot' despues de mover la camara para confirmar visualmente el encuadre."));
     workflow.append(QStringLiteral("5) Consulta 'kandao_get_status' para leer el angulo DOA de voz (0..360) y las zonas configuradas."));
+    workflow.append(QStringLiteral("6) Camara de referencia: 'refcam_get_status' con detectFaces=true devuelve las PTZ calibradas y los rostros detectados (u,v normalizados 0..1 sobre la imagen de referencia); 'capture_snapshot' con su reference.sourceName muestra esa imagen."));
+    workflow.append(QStringLiteral("7) Para encuadrar algo visto en la referencia usa 'refcam_aim_point' (centrar) o 'refcam_aim_box' (centrar y ajustar el zoom al recuadro)."));
+    workflow.append(QStringLiteral("8) Para seguir a una persona usa 'face_track_start' con el u,v de su rostro; consulta 'face_track_status' (aiming -> acquiring -> tracking) y termina con 'face_track_stop'."));
     root.insert(QStringLiteral("recommendedWorkflowForLLM"), workflow);
 
     QJsonArray reqs;
@@ -262,6 +329,82 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
                p,
                "{ok, assistMode}");
     }
+
+    const char *ptzParam = "string (opcional) - PTZ asociada a la camara de referencia (nombre o UUID de su fuente en OBS). Si se omite usa la PTZ seleccionada en el dock.";
+    const char *forceParam = "bool (opcional, defecto false) - Mover la PTZ aunque este al aire con 'No mover la camara al aire' activo.";
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("detectFaces"), QStringLiteral("bool (opcional, defecto false) - Detectar rostros en un frame nuevo de la referencia antes de responder (espera hasta 2.5 s)."));
+        addReq("refcam_get_status",
+               "Estado de la camara de referencia: su fuente en OBS, las PTZ asociadas (calibradas, al aire, posicion), los rostros detectados en su imagen y las sesiones de seguimiento.",
+               p,
+               "{ok, reference{name, sourceName, sourceUuid, avoidProgram, depthBlend, aspect}, ptzs[{index, name, sourceName, sourceUuid, selected, online, calibrated, hasFovModel, onProgram, onPreview, pose}], faces[{index, u, v, x, y, w, h, score}], facesAgeMs, faceTracking{engineReady, defaultFraming, sessions[]}}");
+    }
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("u"), QStringLiteral("double (requerido, 0.0 a 1.0) - Posicion horizontal en la imagen de referencia (0 izquierda, 1 derecha)."));
+        p.insert(QStringLiteral("v"), QStringLiteral("double (requerido, 0.0 a 1.0) - Posicion vertical en la imagen de referencia (0 arriba, 1 abajo)."));
+        p.insert(QStringLiteral("sourceName"), QString::fromLatin1(ptzParam));
+        p.insert(QStringLiteral("force"), QString::fromLatin1(forceParam));
+        addReq("refcam_aim_point",
+               "Centra la PTZ en un punto de la imagen de la camara de referencia (como un clic en el dock). Detiene el seguimiento de rostro de esa PTZ.",
+               p,
+               "{ok, ptz, sourceName, switchedFromProgram, pan, tilt}");
+    }
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("u0"), QStringLiteral("double (requerido, 0.0 a 1.0) - Esquina del recuadro en la referencia."));
+        p.insert(QStringLiteral("v0"), QStringLiteral("double (requerido, 0.0 a 1.0)"));
+        p.insert(QStringLiteral("u1"), QStringLiteral("double (requerido, 0.0 a 1.0) - Esquina opuesta."));
+        p.insert(QStringLiteral("v1"), QStringLiteral("double (requerido, 0.0 a 1.0)"));
+        p.insert(QStringLiteral("sourceName"), QString::fromLatin1(ptzParam));
+        p.insert(QStringLiteral("force"), QString::fromLatin1(forceParam));
+        addReq("refcam_aim_box",
+               "Encuadra con la PTZ un recuadro de la imagen de referencia: lo centra y ajusta el zoom para que lo llene (el zoom requiere el modelo de campo visual medido de la PTZ).",
+               p,
+               "{ok, ptz, sourceName, switchedFromProgram, pan, tilt, zoom, zoomApplied, warning?}");
+    }
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("u"), QStringLiteral("double (requerido, 0.0 a 1.0) - Centro del rostro en la referencia (de refcam_get_status.faces)."));
+        p.insert(QStringLiteral("v"), QStringLiteral("double (requerido, 0.0 a 1.0)"));
+        p.insert(QStringLiteral("framing"), QStringLiteral("string (opcional): 'closeup' (rostro y hombros), 'medium' (cintura arriba) o 'group' (todos los rostros). Defecto: el elegido en el dock."));
+        p.insert(QStringLiteral("sourceName"), QString::fromLatin1(ptzParam));
+        p.insert(QStringLiteral("force"), QString::fromLatin1(forceParam));
+        addReq("face_track_start",
+               "Empieza a seguir con la PTZ el rostro mas cercano a (u,v) de la imagen de referencia (como mantener apretado sobre un rostro en el dock). Requiere PTZ calibrada y con modelo de campo visual.",
+               p,
+               "{ok, ptz, sourceName, framing, pending, state?, message?}");
+    }
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("sourceName"), QString::fromLatin1(ptzParam));
+        p.insert(QStringLiteral("all"), QStringLiteral("bool (opcional, defecto false) - Detener el seguimiento de todas las PTZ."));
+        addReq("face_track_stop",
+               "Detiene el seguimiento de rostro de la PTZ (la camara se detiene donde esta).",
+               p,
+               "{ok, stopped, ptz?}");
+    }
+
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("framing"), QStringLiteral("string (requerido): 'closeup', 'medium' o 'group'."));
+        p.insert(QStringLiteral("sourceName"), QString::fromLatin1(ptzParam));
+        addReq("face_track_set_framing",
+               "Cambia el encuadre del seguimiento en curso de la PTZ y el encuadre por defecto del proximo seguimiento.",
+               p,
+               "{ok, framing, ptz?, appliedToActiveSession}");
+    }
+
+    addReq("face_track_status",
+           "Estado del seguimiento de rostros: motor de deteccion y, por PTZ, estado (aiming, acquiring, tracking, searching, lost, paused), encuadre y estadisticas.",
+           QJsonObject{},
+           "{ok, engineReady, engineError?, defaultFraming, startPending, sessions[{name, sourceName, sourceUuid, state, message, framing, groupMembers, stats}]}");
 
     root.insert(QStringLiteral("requests"), reqs);
     writeJsonToObsData(root, resp);
@@ -669,6 +812,141 @@ void handleKandaoSetAssistMode(obs_data_t *req, obs_data_t *resp, void *)
     writeJsonToObsData(out, resp);
 }
 
+// ---------------------------------------------------------------------------
+// 7. Camara de referencia y seguimiento de rostros
+// ---------------------------------------------------------------------------
+void handleRefcamGetStatus(obs_data_t *req, obs_data_t *resp, void *)
+{
+    if (optionalBool(req, "detectFaces") && g_ctx.refDock) {
+        int base = -1;
+        QMetaObject::invokeMethod(
+            g_ctx.refDock,
+            [&]() {
+                if (g_ctx.refDock) {
+                    base = g_ctx.refDock->requestReferenceFacesFromExternal();
+                }
+            },
+            Qt::BlockingQueuedConnection);
+        // Wait (off the UI thread) for the detection to finish.
+        for (int waited = 0; base >= 0 && waited < 2500; waited += 100) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            const QJsonObject st = callReferenceDock([](ReferenceDockWidget &d) { return d.statusJsonForExternal(); });
+            if (st.value(QStringLiteral("detectionCount")).toInt() > base) {
+                break;
+            }
+        }
+    }
+    writeJsonToObsData(callReferenceDock([](ReferenceDockWidget &d) { return d.statusJsonForExternal(); }), resp);
+}
+
+void handleRefcamAimPoint(obs_data_t *req, obs_data_t *resp, void *)
+{
+    double u = 0.0, v = 0.0;
+    QString error;
+    if (!requiredUnit(req, "u", u, error) || !requiredUnit(req, "v", v, error)) {
+        writeJsonToObsData(errorJson(error), resp);
+        return;
+    }
+    const QString ptz = ptzSelector(req);
+    const bool force = optionalBool(req, "force");
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) { return d.aimPointFromExternal(ptz, u, v, force); }),
+                       resp);
+}
+
+void handleRefcamAimBox(obs_data_t *req, obs_data_t *resp, void *)
+{
+    double u0 = 0.0, v0 = 0.0, u1 = 0.0, v1 = 0.0;
+    QString error;
+    if (!requiredUnit(req, "u0", u0, error) || !requiredUnit(req, "v0", v0, error) ||
+        !requiredUnit(req, "u1", u1, error) || !requiredUnit(req, "v1", v1, error)) {
+        writeJsonToObsData(errorJson(error), resp);
+        return;
+    }
+    if (std::abs(u1 - u0) < 0.005 || std::abs(v1 - v0) < 0.005) {
+        writeJsonToObsData(errorJson(QStringLiteral("Recuadro demasiado chico: usa 'refcam_aim_point' para un punto.")), resp);
+        return;
+    }
+    const QString ptz = ptzSelector(req);
+    const bool force = optionalBool(req, "force");
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) {
+                           return d.aimBoxFromExternal(ptz, u0, v0, u1, v1, force);
+                       }),
+                       resp);
+}
+
+void handleFaceTrackStart(obs_data_t *req, obs_data_t *resp, void *)
+{
+    double u = 0.0, v = 0.0;
+    QString error;
+    if (!requiredUnit(req, "u", u, error) || !requiredUnit(req, "v", v, error)) {
+        writeJsonToObsData(errorJson(error), resp);
+        return;
+    }
+    const QString ptz = ptzSelector(req);
+    const QString framing = getStringField(req, "framing");
+    const bool force = optionalBool(req, "force");
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) {
+                           return d.faceTrackStartFromExternal(ptz, u, v, framing, force);
+                       }),
+                       resp);
+}
+
+void handleFaceTrackStop(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QString ptz = ptzSelector(req);
+    const bool all = optionalBool(req, "all");
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) { return d.faceTrackStopFromExternal(ptz, all); }),
+                       resp);
+}
+
+void handleFaceTrackSetFraming(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QString ptz = ptzSelector(req);
+    const QString framing = getStringField(req, "framing");
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) {
+                           return d.faceTrackSetFramingFromExternal(ptz, framing);
+                       }),
+                       resp);
+}
+
+void handleFaceTrackStatus(obs_data_t *, obs_data_t *resp, void *)
+{
+    QJsonObject st = callReferenceDock([](ReferenceDockWidget &d) { return d.statusJsonForExternal(); });
+    if (!st.value(QStringLiteral("ok")).toBool()) {
+        writeJsonToObsData(st, resp);
+        return;
+    }
+    QJsonObject out = st.value(QStringLiteral("faceTracking")).toObject();
+    out.insert(QStringLiteral("ok"), true);
+    writeJsonToObsData(out, resp);
+}
+
+struct VendorRequest {
+    const char *name;
+    obs_websocket_request_callback_function handler;
+};
+
+constexpr VendorRequest kRequests[] = {
+    {"describe_capabilities", handleDescribeCapabilities},
+    {"list_cameras", handleListCameras},
+    {"capture_snapshot", handleCaptureSnapshot},
+    {"capture_panorama", handleCapturePanorama},
+    {"ptz_move_absolute", handlePtzMoveAbsolute},
+    {"ptz_home", handlePtzHome},
+    {"ptz_stop", handlePtzStop},
+    {"ptz_list_presets", handlePtzListPresets},
+    {"ptz_goto_preset", handlePtzGotoPreset},
+    {"kandao_get_status", handleKandaoGetStatus},
+    {"kandao_set_assist_mode", handleKandaoSetAssistMode},
+    {"refcam_get_status", handleRefcamGetStatus},
+    {"refcam_aim_point", handleRefcamAimPoint},
+    {"refcam_aim_box", handleRefcamAimBox},
+    {"face_track_start", handleFaceTrackStart},
+    {"face_track_stop", handleFaceTrackStop},
+    {"face_track_set_framing", handleFaceTrackSetFraming},
+    {"face_track_status", handleFaceTrackStatus},
+};
+
 } // namespace
 
 ObsWebSocketBridge &ObsWebSocketBridge::instance()
@@ -692,20 +970,17 @@ void ObsWebSocketBridge::initialize(const QString &storageBaseDir, PtzDockWidget
         return;
     }
 
-    obs_websocket_vendor_register_request(m_vendor, "describe_capabilities", handleDescribeCapabilities, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "list_cameras", handleListCameras, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "capture_snapshot", handleCaptureSnapshot, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "capture_panorama", handleCapturePanorama, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "ptz_move_absolute", handlePtzMoveAbsolute, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "ptz_home", handlePtzHome, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "ptz_stop", handlePtzStop, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "ptz_list_presets", handlePtzListPresets, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "ptz_goto_preset", handlePtzGotoPreset, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "kandao_get_status", handleKandaoGetStatus, nullptr);
-    obs_websocket_vendor_register_request(m_vendor, "kandao_set_assist_mode", handleKandaoSetAssistMode, nullptr);
+    for (const VendorRequest &r : kRequests) {
+        obs_websocket_vendor_register_request(m_vendor, r.name, r.handler, nullptr);
+    }
 
-    blog(LOG_INFO, "[obs-network-device] Vendor '%s' registrado en obs-websocket (11 requests disponibles para LLM/MCP).",
-         kVendorName);
+    blog(LOG_INFO, "[obs-network-device] Vendor '%s' registrado en obs-websocket (%d requests disponibles para LLM/MCP).",
+         kVendorName, static_cast<int>(std::size(kRequests)));
+}
+
+void ObsWebSocketBridge::setReferenceDock(ReferenceDockWidget *dock)
+{
+    g_ctx.refDock = dock;
 }
 
 void ObsWebSocketBridge::setDock(PtzDockWidget *dock)
@@ -717,6 +992,7 @@ void ObsWebSocketBridge::setDock(PtzDockWidget *dock)
 void ObsWebSocketBridge::shutdown()
 {
     g_ctx.dock = nullptr;
+    g_ctx.refDock = nullptr;
     m_dock = nullptr;
     m_vendor = nullptr;
 }

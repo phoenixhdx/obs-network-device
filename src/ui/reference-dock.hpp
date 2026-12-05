@@ -12,6 +12,7 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QJsonObject>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
@@ -50,6 +51,18 @@ public:
     void selectPtzIndex(int index);
     // Hotkey / Esc: stop every face tracking of this dock.
     void stopAllFaceTracking();
+
+    // obs-websocket vendor requests (ObsWebSocketBridge, reference-dock-external.cpp). Called on
+    // the UI thread; each answers {ok: true, ...} or {ok: false, error}. `ptz` names the PTZ by
+    // its OBS source UUID or name, its display name or its camera key; empty = the selected one.
+    QJsonObject statusJsonForExternal() const;
+    // Starts a reference face detection; returns the detection counter to wait on (-1 = cannot).
+    int requestReferenceFacesFromExternal();
+    QJsonObject aimPointFromExternal(const QString &ptz, double u, double v, bool force);
+    QJsonObject aimBoxFromExternal(const QString &ptz, double u0, double v0, double u1, double v1, bool force);
+    QJsonObject faceTrackStartFromExternal(const QString &ptz, double u, double v, const QString &framing, bool force);
+    QJsonObject faceTrackStopFromExternal(const QString &ptz, bool all);
+    QJsonObject faceTrackSetFramingFromExternal(const QString &ptz, const QString &framing);
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -94,6 +107,12 @@ private:
     void onViewClicked(double u, double v, Qt::KeyboardModifiers mods);
     void onViewBox(double u0, double v0, double u1, double v1, Qt::KeyboardModifiers mods);
     int choosePtz(Qt::KeyboardModifiers mods, bool &switched);
+    // Moves PTZ `idx` to the reference point / box (shared by the view and the external requests).
+    bool aimPointAt(int idx, double u, double v, bool switched, double &pan, double &tilt);
+    bool aimBoxAt(int idx, double u0, double v0, double u1, double v1, bool switched, refcam::PtzPose &out,
+                  bool &zoomValid);
+    int ptzIndexForExternal(const QString &ptz) const;
+    QJsonObject choosePtzForExternal(const QString &ptz, bool force, int &idx, bool &switched);
     double depthBlend() const;
     ReferenceCameraConfig *currentRef();
 
@@ -193,6 +212,8 @@ private:
     Qt::KeyboardModifiers m_pendingMods;
     double m_pendingSince = 0.0;
     QString m_displayedPtzKey;
+    bool m_externalDetectWanted = false; // refcam_get_status asked for fresh faces
+    int m_refDetections = 0;             // reference detections finished (for the external wait)
     QWidget *m_faceBar = nullptr;
     QButtonGroup *m_framingGroup = nullptr;
     QPushButton *m_stopTrackBtn = nullptr;

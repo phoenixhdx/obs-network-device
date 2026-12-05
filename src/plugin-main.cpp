@@ -523,6 +523,7 @@ bool obs_module_load(void)
 void obs_module_post_load(void)
 {
     netdev::ObsWebSocketBridge::instance().initialize(g_storageDir, g_ptzDock);
+    netdev::ObsWebSocketBridge::instance().setReferenceDock(g_refDock);
 }
 
 void obs_module_unload(void)
