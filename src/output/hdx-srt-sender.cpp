@@ -7,15 +7,16 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QUrl>
-#include <QUrlQuery>
 
 #include <algorithm>
-#include <cstring>
+#include <map>
 
 namespace netdev {
 
@@ -32,8 +33,12 @@ QString appendSrtLatency(const QString &rawUrl, int latencyMs)
         return urlStr;
     }
     const QChar sep = urlStr.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?');
-    // FFmpeg libsrt expects latency in microseconds
     return urlStr + sep + QStringLiteral("latency=%1&mode=caller").arg(clamped * 1000);
+}
+
+QString slotKey(const QString &deviceId, HdxOutputChannel ch)
+{
+    return deviceId + (ch == HdxOutputChannel::Dvi2 ? QStringLiteral(":dvi2") : QStringLiteral(":dvi1"));
 }
 
 struct LiveSrtSlot {
@@ -44,6 +49,8 @@ struct LiveSrtSlot {
     QString effectiveUrl;
     QString lastError;
     bool running = false;
+
+    ~LiveSrtSlot() { stop(); }
 
     void stop()
     {
@@ -64,7 +71,8 @@ struct LiveSrtSlot {
         running = false;
     }
 
-    bool start(HdxOutputChannel channel, const HdxOutputConfig &cfg, obs_source_t *explicitTarget, QString *errorOut)
+    bool start(const QString &tag, HdxOutputChannel channel, const HdxOutputConfig &cfg, obs_source_t *explicitTarget,
+               QString *errorOut)
     {
         stop();
         config = cfg;
@@ -104,7 +112,6 @@ struct LiveSrtSlot {
             obs_view_set_source(view, 0, target);
             obs_video_info viewOvi = baseOvi;
             if (isDvi2) {
-                // DM642 #1 hardware limit: <= 1280x720 @ 30fps
                 viewOvi.output_width = std::min<uint32_t>(baseOvi.output_width, 1280);
                 viewOvi.output_height = std::min<uint32_t>(baseOvi.output_height, 720);
                 viewOvi.fps_num = 30;
@@ -133,7 +140,6 @@ struct LiveSrtSlot {
         obs_data_set_int(settings, "gop_size", isDvi2 ? 30 : 50);
 
         if (isDvi2) {
-            // DM642 #1 requires H.264 Baseline, 0 B-frames, 1 reference frame, <= 720p
             obs_data_set_string(settings, "video_settings",
                                 "preset=ultrafast tune=zerolatency profile=baseline bf=0 refs=1 x264-params=bframes=0:ref=1:keyint=30:scenecut=0");
             if (!target && (baseOvi.output_width > 1280 || baseOvi.output_height > 720)) {
@@ -142,7 +148,6 @@ struct LiveSrtSlot {
                 obs_data_set_int(settings, "scale_height", 720);
             }
         } else {
-            // DaVinci #2 (h264hpdec) supports Baseline/Main/High up to 1080p
             obs_data_set_string(settings, "video_settings",
                                 "preset=ultrafast tune=zerolatency profile=main bf=0");
         }
@@ -155,7 +160,7 @@ struct LiveSrtSlot {
             obs_data_set_int(settings, "audio_bitrate", 0);
         }
 
-        const QString outName = isDvi2 ? QStringLiteral("PhoenixHDX_DVI2_SRT") : QStringLiteral("PhoenixHDX_DVI1_SRT");
+        const QString outName = QStringLiteral("PhoenixHDX_%1_%2").arg(tag, isDvi2 ? QStringLiteral("DVI2") : QStringLiteral("DVI1"));
         output = obs_output_create("ffmpeg_output", outName.toUtf8().constData(), settings, nullptr);
         obs_data_release(settings);
 
@@ -177,8 +182,8 @@ struct LiveSrtSlot {
         }
 
         running = true;
-        obs_log(LOG_INFO, "[obs-network-device] Salida PhoenixHDX %s iniciada -> %s",
-                isDvi2 ? "DVI 2" : "DVI 1", url.toUtf8().constData());
+        obs_log(LOG_INFO, "[obs-network-device] Salida PhoenixHDX [%s] %s iniciada -> %s",
+                tag.toUtf8().constData(), isDvi2 ? "DVI 2" : "DVI 1", url.toUtf8().constData());
         return true;
     }
 
@@ -199,14 +204,55 @@ struct LiveSrtSlot {
     }
 };
 
+QJsonObject profileToJson(const HdxDeviceProfile &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), p.id);
+    o.insert(QStringLiteral("name"), p.name);
+    o.insert(QStringLiteral("hdxUrl"), p.hdxUrl);
+    o.insert(QStringLiteral("passwordOrToken"), p.passwordOrToken);
+    o.insert(QStringLiteral("dvi1SrtUrl"), p.dvi1SrtUrl);
+    o.insert(QStringLiteral("dvi1SourceName"), p.dvi1SourceName);
+    o.insert(QStringLiteral("dvi1BitrateKbps"), p.dvi1BitrateKbps);
+    o.insert(QStringLiteral("dvi2SrtUrl"), p.dvi2SrtUrl);
+    o.insert(QStringLiteral("dvi2SourceName"), p.dvi2SourceName);
+    o.insert(QStringLiteral("dvi2BitrateKbps"), p.dvi2BitrateKbps);
+    o.insert(QStringLiteral("srtLatencyMs"), p.srtLatencyMs);
+    o.insert(QStringLiteral("enableAudio"), p.enableAudio);
+    return o;
+}
+
+HdxDeviceProfile profileFromJson(const QJsonObject &o)
+{
+    HdxDeviceProfile p;
+    p.id = o.value(QStringLiteral("id")).toString();
+    p.name = o.value(QStringLiteral("name")).toString();
+    p.hdxUrl = o.value(QStringLiteral("hdxUrl")).toString();
+    p.passwordOrToken = o.value(QStringLiteral("passwordOrToken")).toString();
+    p.dvi1SrtUrl = o.value(QStringLiteral("dvi1SrtUrl")).toString();
+    p.dvi1SourceName = o.value(QStringLiteral("dvi1SourceName")).toString();
+    p.dvi1BitrateKbps = o.value(QStringLiteral("dvi1BitrateKbps")).toInt(4000);
+    p.dvi2SrtUrl = o.value(QStringLiteral("dvi2SrtUrl")).toString();
+    p.dvi2SourceName = o.value(QStringLiteral("dvi2SourceName")).toString();
+    p.dvi2BitrateKbps = o.value(QStringLiteral("dvi2BitrateKbps")).toInt(2000);
+    p.srtLatencyMs = o.value(QStringLiteral("srtLatencyMs")).toInt(80);
+    p.enableAudio = o.value(QStringLiteral("enableAudio")).toBool(true);
+    if (p.id.isEmpty()) {
+        p.id = HdxOutputManager::makeDeviceId(!p.name.isEmpty() ? p.name : p.hdxUrl);
+    }
+    if (p.name.isEmpty()) {
+        p.name = p.hdxUrl.isEmpty() ? p.id : QUrl(HdxClient::normalizeBaseUrl(p.hdxUrl)).host();
+    }
+    return p;
+}
+
 } // namespace
 
 struct HdxOutputManager::Impl {
     mutable QMutex mutex;
     QString configPath;
-    HdxManagerSettings settings;
-    LiveSrtSlot dvi1;
-    LiveSrtSlot dvi2;
+    QList<HdxDeviceProfile> devices;
+    std::map<QString, std::unique_ptr<LiveSrtSlot>> slotsMap;
 
     void load()
     {
@@ -215,15 +261,19 @@ struct HdxOutputManager::Impl {
         if (!f.open(QIODevice::ReadOnly)) return;
         const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
         if (!doc.isObject()) return;
-        const QJsonObject o = doc.object();
-        settings.hdxUrl = o.value(QStringLiteral("hdxUrl")).toString();
-        settings.passwordOrToken = o.value(QStringLiteral("passwordOrToken")).toString();
-        settings.dvi1SrtUrl = o.value(QStringLiteral("dvi1SrtUrl")).toString();
-        settings.dvi2SrtUrl = o.value(QStringLiteral("dvi2SrtUrl")).toString();
-        settings.dvi1BitrateKbps = o.value(QStringLiteral("dvi1BitrateKbps")).toInt(4000);
-        settings.dvi2BitrateKbps = o.value(QStringLiteral("dvi2BitrateKbps")).toInt(2000);
-        settings.srtLatencyMs = o.value(QStringLiteral("srtLatencyMs")).toInt(80);
-        settings.enableAudio = o.value(QStringLiteral("enableAudio")).toBool(true);
+        const QJsonObject root = doc.object();
+        devices.clear();
+        if (root.contains(QStringLiteral("devices")) && root.value(QStringLiteral("devices")).isArray()) {
+            const QJsonArray arr = root.value(QStringLiteral("devices")).toArray();
+            for (const QJsonValue v : arr) {
+                if (v.isObject()) {
+                    devices.append(profileFromJson(v.toObject()));
+                }
+            }
+        } else if (root.contains(QStringLiteral("hdxUrl")) || root.contains(QStringLiteral("dvi1SrtUrl"))) {
+            // Migrate legacy single-HDX config
+            devices.append(profileFromJson(root));
+        }
     }
 
     void save() const
@@ -232,16 +282,29 @@ struct HdxOutputManager::Impl {
         QDir().mkpath(QFileInfo(configPath).absolutePath());
         QFile f(configPath);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-        QJsonObject o;
-        o.insert(QStringLiteral("hdxUrl"), settings.hdxUrl);
-        o.insert(QStringLiteral("passwordOrToken"), settings.passwordOrToken);
-        o.insert(QStringLiteral("dvi1SrtUrl"), settings.dvi1SrtUrl);
-        o.insert(QStringLiteral("dvi2SrtUrl"), settings.dvi2SrtUrl);
-        o.insert(QStringLiteral("dvi1BitrateKbps"), settings.dvi1BitrateKbps);
-        o.insert(QStringLiteral("dvi2BitrateKbps"), settings.dvi2BitrateKbps);
-        o.insert(QStringLiteral("srtLatencyMs"), settings.srtLatencyMs);
-        o.insert(QStringLiteral("enableAudio"), settings.enableAudio);
-        f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+        QJsonArray arr;
+        for (const auto &d : devices) {
+            arr.append(profileToJson(d));
+        }
+        QJsonObject root;
+        root.insert(QStringLiteral("devices"), arr);
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    }
+
+    LiveSrtSlot *findSlot(const QString &deviceId, HdxOutputChannel ch) const
+    {
+        const auto it = slotsMap.find(slotKey(deviceId, ch));
+        return it != slotsMap.end() ? it->second.get() : nullptr;
+    }
+
+    LiveSrtSlot &getOrCreateSlot(const QString &deviceId, HdxOutputChannel ch)
+    {
+        const QString k = slotKey(deviceId, ch);
+        auto &ptr = slotsMap[k];
+        if (!ptr) {
+            ptr = std::make_unique<LiveSrtSlot>();
+        }
+        return *ptr;
     }
 };
 
@@ -252,6 +315,25 @@ HdxOutputManager &HdxOutputManager::instance()
 {
     static HdxOutputManager inst;
     return inst;
+}
+
+QString HdxOutputManager::makeDeviceId(const QString &nameOrUrl)
+{
+    QString raw = nameOrUrl.trimmed().toLower();
+    if (raw.startsWith(QStringLiteral("http://")) || raw.startsWith(QStringLiteral("https://"))) {
+        const QUrl u(raw);
+        if (!u.host().isEmpty()) raw = u.host();
+    }
+    QString out;
+    for (const QChar c : raw) {
+        if (c.isLetterOrNumber() || c == QLatin1Char('-') || c == QLatin1Char('_')) {
+            out.append(c);
+        } else if (!out.isEmpty() && !out.endsWith(QLatin1Char('_'))) {
+            out.append(QLatin1Char('_'));
+        }
+    }
+    while (out.endsWith(QLatin1Char('_'))) out.chop(1);
+    return out.isEmpty() ? QStringLiteral("hdx_default") : (QStringLiteral("hdx_") + out);
 }
 
 void HdxOutputManager::initialize(const QString &configDir)
@@ -266,56 +348,141 @@ void HdxOutputManager::shutdown()
     stopAll();
 }
 
-HdxManagerSettings HdxOutputManager::settings() const
+QList<HdxDeviceProfile> HdxOutputManager::devices() const
 {
     QMutexLocker lk(&m_impl->mutex);
-    return m_impl->settings;
+    return m_impl->devices;
 }
 
-void HdxOutputManager::saveSettings(const HdxManagerSettings &s)
+bool HdxOutputManager::findDevice(const QString &idOrNameOrUrl, HdxDeviceProfile &out) const
 {
     QMutexLocker lk(&m_impl->mutex);
-    m_impl->settings = s;
+    const QString q = idOrNameOrUrl.trimmed();
+    if (m_impl->devices.isEmpty()) return false;
+    if (q.isEmpty()) {
+        out = m_impl->devices.first();
+        return true;
+    }
+    const QString normUrl = HdxClient::normalizeBaseUrl(q);
+    for (const auto &d : m_impl->devices) {
+        if (d.id.compare(q, Qt::CaseInsensitive) == 0 ||
+            d.name.compare(q, Qt::CaseInsensitive) == 0 ||
+            HdxClient::normalizeBaseUrl(d.hdxUrl).compare(normUrl, Qt::CaseInsensitive) == 0) {
+            out = d;
+            return true;
+        }
+    }
+    return false;
+}
+
+QString HdxOutputManager::upsertDevice(const HdxDeviceProfile &profile)
+{
+    QMutexLocker lk(&m_impl->mutex);
+    HdxDeviceProfile p = profile;
+    if (p.id.isEmpty()) {
+        p.id = makeDeviceId(!p.hdxUrl.isEmpty() ? p.hdxUrl : p.name);
+    }
+    if (p.name.isEmpty()) {
+        const QString h = QUrl(HdxClient::normalizeBaseUrl(p.hdxUrl)).host();
+        p.name = h.isEmpty() ? p.id : h;
+    }
+    for (int i = 0; i < m_impl->devices.size(); ++i) {
+        if (m_impl->devices[i].id == p.id ||
+            (!p.hdxUrl.isEmpty() &&
+             HdxClient::normalizeBaseUrl(m_impl->devices[i].hdxUrl) == HdxClient::normalizeBaseUrl(p.hdxUrl))) {
+            p.id = m_impl->devices[i].id;
+            m_impl->devices[i] = p;
+            m_impl->save();
+            return p.id;
+        }
+    }
+    m_impl->devices.append(p);
+    m_impl->save();
+    return p.id;
+}
+
+void HdxOutputManager::removeDevice(const QString &deviceId)
+{
+    QMutexLocker lk(&m_impl->mutex);
+    if (auto *s1 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi1)) s1->stop();
+    if (auto *s2 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi2)) s2->stop();
+    m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi1));
+    m_impl->slotsMap.erase(slotKey(deviceId, HdxOutputChannel::Dvi2));
+    for (int i = 0; i < m_impl->devices.size(); ++i) {
+        if (m_impl->devices[i].id == deviceId) {
+            m_impl->devices.removeAt(i);
+            break;
+        }
+    }
     m_impl->save();
 }
 
-bool HdxOutputManager::start(HdxOutputChannel channel, const HdxOutputConfig &cfg, QString *errorOut)
+bool HdxOutputManager::start(const QString &deviceId, HdxOutputChannel channel, const HdxOutputConfig &cfg,
+                             QString *errorOut)
 {
     QMutexLocker lk(&m_impl->mutex);
-    LiveSrtSlot &slot = (channel == HdxOutputChannel::Dvi2) ? m_impl->dvi2 : m_impl->dvi1;
-    return slot.start(channel, cfg, nullptr, errorOut);
+    const QString id = deviceId.isEmpty() ? QStringLiteral("hdx_default") : deviceId;
+    LiveSrtSlot &slot = m_impl->getOrCreateSlot(id, channel);
+    return slot.start(id, channel, cfg, nullptr, errorOut);
 }
 
-void HdxOutputManager::stop(HdxOutputChannel channel)
+void HdxOutputManager::stop(const QString &deviceId, HdxOutputChannel channel)
 {
     QMutexLocker lk(&m_impl->mutex);
-    LiveSrtSlot &slot = (channel == HdxOutputChannel::Dvi2) ? m_impl->dvi2 : m_impl->dvi1;
-    slot.stop();
+    if (auto *s = m_impl->findSlot(deviceId, channel)) {
+        s->stop();
+    }
+}
+
+void HdxOutputManager::stopDevice(const QString &deviceId)
+{
+    QMutexLocker lk(&m_impl->mutex);
+    if (auto *s1 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi1)) s1->stop();
+    if (auto *s2 = m_impl->findSlot(deviceId, HdxOutputChannel::Dvi2)) s2->stop();
 }
 
 void HdxOutputManager::stopAll()
 {
     QMutexLocker lk(&m_impl->mutex);
-    m_impl->dvi1.stop();
-    m_impl->dvi2.stop();
+    for (auto &kv : m_impl->slotsMap) {
+        if (kv.second) kv.second->stop();
+    }
 }
 
-bool HdxOutputManager::isRunning(HdxOutputChannel channel) const
+bool HdxOutputManager::isRunning(const QString &deviceId, HdxOutputChannel channel) const
 {
     QMutexLocker lk(&m_impl->mutex);
-    const LiveSrtSlot &slot = (channel == HdxOutputChannel::Dvi2) ? m_impl->dvi2 : m_impl->dvi1;
-    return slot.output && obs_output_active(slot.output);
+    const auto *s = m_impl->findSlot(deviceId, channel);
+    return s && s->output && obs_output_active(s->output);
 }
 
 QJsonObject HdxOutputManager::statusJson() const
 {
     QMutexLocker lk(&m_impl->mutex);
-    QJsonObject o;
-    o.insert(QStringLiteral("ok"), true);
-    o.insert(QStringLiteral("hdxUrl"), m_impl->settings.hdxUrl);
-    o.insert(QStringLiteral("dvi1"), m_impl->dvi1.toJson("dvi1"));
-    o.insert(QStringLiteral("dvi2"), m_impl->dvi2.toJson("dvi2"));
-    return o;
+    QJsonArray devArr;
+    int activeCount = 0;
+    for (const auto &d : m_impl->devices) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), d.id);
+        o.insert(QStringLiteral("name"), d.name);
+        o.insert(QStringLiteral("hdxUrl"), d.hdxUrl);
+        const auto *s1 = m_impl->findSlot(d.id, HdxOutputChannel::Dvi1);
+        const auto *s2 = m_impl->findSlot(d.id, HdxOutputChannel::Dvi2);
+        QJsonObject j1 = s1 ? s1->toJson("dvi1") : QJsonObject{{QStringLiteral("channel"), QStringLiteral("dvi1")}, {QStringLiteral("running"), false}, {QStringLiteral("srtUrl"), d.dvi1SrtUrl}, {QStringLiteral("sourceName"), d.dvi1SourceName}};
+        QJsonObject j2 = s2 ? s2->toJson("dvi2") : QJsonObject{{QStringLiteral("channel"), QStringLiteral("dvi2")}, {QStringLiteral("running"), false}, {QStringLiteral("srtUrl"), d.dvi2SrtUrl}, {QStringLiteral("sourceName"), d.dvi2SourceName}};
+        if (j1.value(QStringLiteral("running")).toBool()) activeCount++;
+        if (j2.value(QStringLiteral("running")).toBool()) activeCount++;
+        o.insert(QStringLiteral("dvi1"), j1);
+        o.insert(QStringLiteral("dvi2"), j2);
+        devArr.append(o);
+    }
+
+    QJsonObject out;
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("deviceCount"), devArr.size());
+    out.insert(QStringLiteral("activeOutputs"), activeCount);
+    out.insert(QStringLiteral("devices"), devArr);
+    return out;
 }
 
 // ============================================================================
@@ -363,7 +530,8 @@ void hdxFilterApply(HdxOutputFilterCtx *ctx, obs_data_t *settings)
     cfg.enableAudio = audio;
 
     QString err;
-    if (!ctx->slot.start(isDvi2 ? HdxOutputChannel::Dvi2 : HdxOutputChannel::Dvi1, cfg, parent, &err)) {
+    const QString tag = QString::fromUtf8(obs_source_get_name(parent));
+    if (!ctx->slot.start(tag, isDvi2 ? HdxOutputChannel::Dvi2 : HdxOutputChannel::Dvi1, cfg, parent, &err)) {
         obs_log(LOG_WARNING, "[obs-network-device] Filtro PhoenixHDX fallo al iniciar: %s", err.toUtf8().constData());
     }
 }

@@ -1,9 +1,19 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QList>
 #include <QString>
 
 namespace netdev {
+
+struct HdxDiscoveredDevice {
+    QString id;
+    QString name;
+    QString host;
+    quint16 port = 8080;
+    QString baseUrl;
+    QString serviceType;
+};
 
 struct HdxRxInfo {
     bool ok = false;
@@ -47,6 +57,9 @@ public:
 
     // Parses a GET /api/v1/rx JSON object into HdxRxInfo (unit-testable without network).
     static HdxRxInfo parseRxInfoJson(const QString &baseUrl, const QJsonObject &obj);
+
+    // Discovers PhoenixHDX appliances via mDNS (_hdx._tcp.local & _hdxtp._tcp.local).
+    static QList<HdxDiscoveredDevice> discover(int timeoutMs = 2000);
 };
 
 } // namespace netdev

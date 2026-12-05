@@ -3,6 +3,7 @@
 #include "core/hdx-client.hpp"
 
 #include <QJsonObject>
+#include <QList>
 #include <QString>
 
 #include <memory>
@@ -24,20 +25,25 @@ struct HdxOutputConfig {
     QString sourceName;
 };
 
-struct HdxManagerSettings {
+struct HdxDeviceProfile {
+    QString id;
+    QString name;
     QString hdxUrl;
     QString passwordOrToken;
     QString dvi1SrtUrl;
-    QString dvi2SrtUrl;
+    QString dvi1SourceName; // empty = Program
     int dvi1BitrateKbps = 4000;
+    QString dvi2SrtUrl;
+    QString dvi2SourceName; // empty = Program
     int dvi2BitrateKbps = 2000;
     int srtLatencyMs = 80;
     bool enableAudio = true;
 };
 
 /**
- * Manages live SRT outputs from OBS Studio to PhoenixHDX DVI 1 (DaVinci #2)
- * and DVI 2 (DM642 #1, automatically constrained to 720p Baseline 0-Bframes 1-ref).
+ * Manages live SRT outputs from OBS Studio to multiple PhoenixHDX appliances,
+ * each supporting independent DVI 1 (DaVinci #2) and DVI 2 (DM642 #1) outputs
+ * simultaneously (Program or any dedicated OBS scene/source).
  */
 class HdxOutputManager {
 public:
@@ -46,15 +52,21 @@ public:
     void initialize(const QString &configDir);
     void shutdown();
 
-    HdxManagerSettings settings() const;
-    void saveSettings(const HdxManagerSettings &s);
+    QList<HdxDeviceProfile> devices() const;
+    bool findDevice(const QString &idOrNameOrUrl, HdxDeviceProfile &out) const;
+    QString upsertDevice(const HdxDeviceProfile &profile);
+    void removeDevice(const QString &deviceId);
 
-    bool start(HdxOutputChannel channel, const HdxOutputConfig &cfg, QString *errorOut = nullptr);
-    void stop(HdxOutputChannel channel);
+    bool start(const QString &deviceId, HdxOutputChannel channel, const HdxOutputConfig &cfg,
+               QString *errorOut = nullptr);
+    void stop(const QString &deviceId, HdxOutputChannel channel);
+    void stopDevice(const QString &deviceId);
     void stopAll();
 
-    bool isRunning(HdxOutputChannel channel) const;
+    bool isRunning(const QString &deviceId, HdxOutputChannel channel) const;
     QJsonObject statusJson() const;
+
+    static QString makeDeviceId(const QString &nameOrUrl);
 
 private:
     HdxOutputManager();

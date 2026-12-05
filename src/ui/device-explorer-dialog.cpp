@@ -1,7 +1,10 @@
 #include "device-explorer-dialog.hpp"
 
+#include "core/mdns-browser.hpp"
 #include "onvif/onvif-client.hpp"
 #include "onvif/onvif-provider.hpp"
+#include "output/hdx-srt-sender.hpp"
+#include "ui/hdx-output-dialog.hpp"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -31,9 +34,9 @@
 namespace netdev {
 
 DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QWidget *parent)
-    : QDialog(parent), m_provider(new OnvifProvider(this))
+    : QDialog(parent), m_provider(new OnvifProvider(this)), m_hdxBrowser(new MdnsBrowser(this))
 {
-    setWindowTitle(QStringLiteral("Explorador de dispositivos de red (ONVIF)"));
+    setWindowTitle(QStringLiteral("Explorador de dispositivos de red (ONVIF / PhoenixHDX)"));
     resize(960, 650);
     setMinimumSize(820, 560);
 
@@ -46,6 +49,33 @@ DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QW
     connect(m_provider, &IDeviceProvider::inspectionFailed, this, &DeviceExplorerDialog::onInspectionFailed);
     connect(m_provider, &IDeviceProvider::snapshotReady, this, &DeviceExplorerDialog::onSnapshotReady);
     connect(m_provider, &IDeviceProvider::snapshotError, this, &DeviceExplorerDialog::onSnapshotError);
+    connect(m_hdxBrowser, &MdnsBrowser::serviceFound, this, [this](const MdnsService &svc) {
+        const QString ip = svc.address.toString();
+        const QString host = !ip.isEmpty() ? ip : svc.host;
+        if (host.isEmpty()) return;
+        const quint16 port = svc.port ? svc.port : 8080;
+        const QString id = QStringLiteral("hdx:%1").arg(host.toLower());
+        if (m_hdxDevices.contains(id)) return;
+
+        HdxDiscoveredDevice d;
+        d.id = HdxOutputManager::makeDeviceId(host);
+        d.name = svc.name.isEmpty() ? QStringLiteral("PhoenixHDX (%1)").arg(host) : svc.name;
+        d.host = host;
+        d.port = port;
+        d.serviceType = svc.type;
+        d.baseUrl = (port == 80) ? QStringLiteral("http://%1").arg(host)
+                                 : QStringLiteral("http://%1:%2").arg(host).arg(port);
+        m_hdxDevices.insert(id, d);
+
+        auto *item = new QTreeWidgetItem(m_deviceTree);
+        item->setData(0, Qt::UserRole, id);
+        item->setText(0, d.name);
+        item->setText(1, QStringLiteral("%1:%2").arg(d.host).arg(d.port));
+        item->setText(2, QStringLiteral("PhoenixHDX"));
+        item->setText(3, QStringLiteral("Salida DVI 1/2 (SRT)"));
+        m_scanStatusLabel->setText(
+            QStringLiteral("Escaneando... %1 dispositivo(s) encontrado(s).").arg(m_devices.size() + m_hdxDevices.size()));
+    });
 
     if (!initialConfig.deviceServiceUrl.isEmpty()) {
         DiscoveredDevice seeded;
@@ -85,6 +115,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     m_protocolFilter = new QComboBox(scanGroup);
     m_protocolFilter->addItem(QStringLiteral("Todos los protocolos"), QStringLiteral("all"));
     m_protocolFilter->addItem(QStringLiteral("ONVIF"), QStringLiteral("onvif"));
+    m_protocolFilter->addItem(QStringLiteral("PhoenixHDX (Salidas DVI)"), QStringLiteral("phoenixhdx"));
     topScanRow->addWidget(m_scanBtn, 1);
     topScanRow->addWidget(m_protocolFilter);
     scanLayout->addLayout(topScanRow);
@@ -251,6 +282,9 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     // Bottom buttons
     auto *btnRow = new QHBoxLayout();
+    m_addHdxOutBtn = new QPushButton(QStringLiteral("Agregar como salida PhoenixHDX (DVI 1/2)..."), this);
+    m_addHdxOutBtn->setEnabled(false);
+    btnRow->addWidget(m_addHdxOutBtn);
     btnRow->addStretch();
     m_acceptBtn = new QPushButton(QStringLiteral("Usar esta camara"), this);
     m_acceptBtn->setDefault(true);
@@ -266,13 +300,16 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
         for (int i = 0; i < m_deviceTree->topLevelItemCount(); ++i) {
             QTreeWidgetItem *item = m_deviceTree->topLevelItem(i);
             const QString id = item->data(0, Qt::UserRole).toString();
+            const bool isHdx = m_hdxDevices.contains(id);
             const bool show = (filter == QStringLiteral("all")) ||
-                              (m_devices.contains(id) &&
+                              (filter == QStringLiteral("phoenixhdx") && isHdx) ||
+                              (!isHdx && m_devices.contains(id) &&
                                protocolDisplayName(m_devices.value(id).protocol)
                                        .compare(filter, Qt::CaseInsensitive) == 0);
             item->setHidden(!show);
         }
     });
+    connect(m_addHdxOutBtn, &QPushButton::clicked, this, &DeviceExplorerDialog::onAddAsHdxOutput);
     connect(m_manualAddBtn, &QPushButton::clicked, this, &DeviceExplorerDialog::onManualAdd);
     connect(m_manualHostEdit, &QLineEdit::returnPressed, this, &DeviceExplorerDialog::onManualAdd);
     connect(m_deviceTree, &QTreeWidget::itemSelectionChanged, this, &DeviceExplorerDialog::onDeviceSelected);
@@ -290,8 +327,9 @@ void DeviceExplorerDialog::onStartScan()
     m_scanBtn->setEnabled(false);
     m_scanBtn->setText(QStringLiteral("Escaneando..."));
     m_scanProgress->setVisible(true);
-    m_scanStatusLabel->setText(QStringLiteral("Buscando dispositivos ONVIF en todas las redes locales..."));
+    m_scanStatusLabel->setText(QStringLiteral("Buscando dispositivos ONVIF y PhoenixHDX en la red local..."));
     m_provider->startScan(3000);
+    m_hdxBrowser->start({QStringLiteral("_hdx._tcp.local"), QStringLiteral("_hdxtp._tcp.local")}, 2500);
 }
 
 void DeviceExplorerDialog::onScanFinished()
@@ -300,7 +338,7 @@ void DeviceExplorerDialog::onScanFinished()
     m_scanBtn->setText(QStringLiteral("Escanear red"));
     m_scanProgress->setVisible(false);
     m_scanStatusLabel->setText(
-        QStringLiteral("Escaneo finalizado: %1 dispositivo(s) encontrado(s).").arg(m_devices.size()));
+        QStringLiteral("Escaneo finalizado: %1 dispositivo(s) encontrado(s).").arg(m_devices.size() + m_hdxDevices.size()));
 }
 
 void DeviceExplorerDialog::onDeviceFound(const DiscoveredDevice &device)
@@ -399,22 +437,70 @@ QString DeviceExplorerDialog::currentDeviceId() const
 void DeviceExplorerDialog::onDeviceSelected()
 {
     const QString id = currentDeviceId();
+    if (m_hdxDevices.contains(id)) {
+        m_activeDeviceId.clear();
+        m_inspectBtn->setEnabled(false);
+        m_refreshSnapBtn->setEnabled(false);
+        m_addHdxOutBtn->setEnabled(true);
+        const HdxDiscoveredDevice h = m_hdxDevices.value(id);
+        m_deviceTitleLabel->setText(h.name);
+        m_deviceMetaLabel->setText(QStringLiteral("PhoenixHDX · Salidas de pantalla DVI 1 / DVI 2 (SRT)"));
+        m_serviceUrlLabel->setText(h.baseUrl);
+        m_authBannerLabel->setStyleSheet(QStringLiteral("color: #22c55e; font-weight: bold;"));
+        m_authBannerLabel->setText(QStringLiteral("Usa 'Agregar como salida PhoenixHDX (DVI 1/2)...' para enviar video desde OBS a este equipo."));
+        m_authBannerLabel->setVisible(true);
+        updateAcceptButtonState();
+        return;
+    }
+
     if (id.isEmpty() || !m_devices.contains(id)) {
         m_activeDeviceId.clear();
         m_inspectBtn->setEnabled(false);
         m_refreshSnapBtn->setEnabled(false);
+        m_addHdxOutBtn->setEnabled(false);
         updateAcceptButtonState();
         return;
     }
 
     m_activeDeviceId = id;
     m_inspectBtn->setEnabled(true);
+    m_addHdxOutBtn->setEnabled(true);
     const DiscoveredDevice dev = m_devices.value(id);
     populateDeviceDetails(dev);
 
     if (!dev.inspected) {
         onInspectClicked();
     }
+}
+
+void DeviceExplorerDialog::onAddAsHdxOutput()
+{
+    const QString id = currentDeviceId();
+    HdxDeviceProfile p;
+    if (m_hdxDevices.contains(id)) {
+        const HdxDiscoveredDevice h = m_hdxDevices.value(id);
+        p.id = h.id;
+        p.name = h.name;
+        p.hdxUrl = h.baseUrl;
+    } else if (m_devices.contains(id)) {
+        const DiscoveredDevice dev = m_devices.value(id);
+        p.name = dev.name.isEmpty() ? dev.ip : dev.name;
+        p.hdxUrl = QStringLiteral("http://%1:8080").arg(dev.ip);
+        p.id = HdxOutputManager::makeDeviceId(dev.ip);
+    } else {
+        return;
+    }
+
+    HdxDeviceProfile existing;
+    QString targetId;
+    if (HdxOutputManager::instance().findDevice(p.hdxUrl, existing)) {
+        targetId = existing.id;
+    } else {
+        targetId = HdxOutputManager::instance().upsertDevice(p);
+    }
+
+    HdxOutputDialog dlg(this, targetId);
+    dlg.exec();
 }
 
 void DeviceExplorerDialog::onInspectClicked()

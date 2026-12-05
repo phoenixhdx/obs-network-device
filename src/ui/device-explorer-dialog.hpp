@@ -2,6 +2,7 @@
 
 #include "core/device-provider.hpp"
 #include "core/device-types.hpp"
+#include "core/hdx-client.hpp"
 
 #include <QDialog>
 #include <QImage>
@@ -20,6 +21,7 @@ class QTreeWidgetItem;
 
 namespace netdev {
 
+class MdnsBrowser;
 class OnvifProvider;
 
 class DeviceExplorerDialog : public QDialog {
@@ -47,6 +49,7 @@ private slots:
     void onSnapshotError(const QString &error);
     void onProfileRowChanged();
     void onToggleShowPassword(bool checked);
+    void onAddAsHdxOutput();
 
 private:
     void setupUi(const SourceConfig &initialConfig);
@@ -57,7 +60,9 @@ private:
     QString currentDeviceId() const;
 
     OnvifProvider *m_provider = nullptr;
+    MdnsBrowser *m_hdxBrowser = nullptr;
     QMap<QString, DiscoveredDevice> m_devices;
+    QMap<QString, HdxDiscoveredDevice> m_hdxDevices;
     QString m_activeDeviceId;
     QImage m_lastSnapshot;
     QString m_lastSnapshotUri;
@@ -95,6 +100,7 @@ private:
     QCheckBox *m_ptzCheck = nullptr;
 
     // Bottom buttons
+    QPushButton *m_addHdxOutBtn = nullptr;
     QPushButton *m_acceptBtn = nullptr;
     QPushButton *m_cancelBtn = nullptr;
 };

@@ -1397,12 +1397,42 @@ void handleKandaoOmniCv(obs_data_t *req, obs_data_t *resp, void *)
     writeKandaoResult(KandaoAppApi::post(base, QStringLiteral("/api/omni/cv"), body, 8000), base, resp);
 }
 
+void handleHdxListDevices(obs_data_t *req, obs_data_t *resp, void *)
+{
+    const QJsonObject a = requestJson(req);
+    const bool scan = a.value(QStringLiteral("scan")).toBool(true);
+    const int timeoutMs = std::clamp(a.value(QStringLiteral("timeoutMs")).toInt(2000), 500, 10000);
+
+    if (scan) {
+        const QList<HdxDiscoveredDevice> found = HdxClient::discover(timeoutMs);
+        for (const auto &d : found) {
+            HdxDeviceProfile existing;
+            if (!HdxOutputManager::instance().findDevice(d.baseUrl, existing)) {
+                HdxDeviceProfile p;
+                p.id = d.id;
+                p.name = d.name;
+                p.hdxUrl = d.baseUrl;
+                HdxOutputManager::instance().upsertDevice(p);
+            }
+        }
+    }
+    writeJsonToObsData(HdxOutputManager::instance().statusJson(), resp);
+}
+
 void handleHdxOutputStatus(obs_data_t *req, obs_data_t *resp, void *)
 {
     const QJsonObject a = requestJson(req);
     QJsonObject out = HdxOutputManager::instance().statusJson();
-    const QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString().trimmed();
-    const QString secret = a.value(QStringLiteral("passwordOrToken")).toString().trimmed();
+    QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString().trimmed();
+    QString secret = a.value(QStringLiteral("passwordOrToken")).toString().trimmed();
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    if (hdxUrl.isEmpty() && !devQuery.isEmpty()) {
+        HdxDeviceProfile p;
+        if (HdxOutputManager::instance().findDevice(devQuery, p)) {
+            hdxUrl = p.hdxUrl;
+            if (secret.isEmpty()) secret = p.passwordOrToken;
+        }
+    }
     if (!hdxUrl.isEmpty()) {
         const HdxRxInfo rx = HdxClient::fetchRxInfo(hdxUrl, secret, 5000);
         QJsonObject rxObj;
@@ -1428,12 +1458,22 @@ void handleHdxOutputStart(obs_data_t *req, obs_data_t *resp, void *)
                                          ? HdxOutputChannel::Dvi2
                                          : HdxOutputChannel::Dvi1;
 
-    HdxManagerSettings saved = HdxOutputManager::instance().settings();
-    QString srtUrl = a.value(QStringLiteral("srtUrl")).toString().trimmed();
-    int latencyMs = a.value(QStringLiteral("srtLatencyMs")).toInt(saved.srtLatencyMs);
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
+    HdxDeviceProfile prof;
+    const bool foundProf = HdxOutputManager::instance().findDevice(devQuery, prof);
 
-    const QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString(saved.hdxUrl).trimmed();
-    const QString secret = a.value(QStringLiteral("passwordOrToken")).toString(saved.passwordOrToken).trimmed();
+    QString hdxUrl = a.value(QStringLiteral("hdxUrl")).toString(foundProf ? prof.hdxUrl : QString()).trimmed();
+    QString secret = a.value(QStringLiteral("passwordOrToken")).toString(foundProf ? prof.passwordOrToken : QString()).trimmed();
+    QString srtUrl = a.value(QStringLiteral("srtUrl")).toString().trimmed();
+    int latencyMs = a.value(QStringLiteral("srtLatencyMs")).toInt(foundProf ? prof.srtLatencyMs : 80);
+
+    if (!foundProf && (!hdxUrl.isEmpty() || !srtUrl.isEmpty())) {
+        prof.hdxUrl = hdxUrl;
+        prof.name = !devQuery.isEmpty() ? devQuery : (!hdxUrl.isEmpty() ? hdxUrl : QStringLiteral("PhoenixHDX"));
+        prof.passwordOrToken = secret;
+        prof.id = HdxOutputManager::instance().upsertDevice(prof);
+    }
+
     if (srtUrl.isEmpty() && !hdxUrl.isEmpty()) {
         const HdxRxInfo rx = HdxClient::fetchRxInfo(hdxUrl, secret, 5000);
         if (!rx.ok) {
@@ -1445,21 +1485,25 @@ void handleHdxOutputStart(obs_data_t *req, obs_data_t *resp, void *)
             latencyMs = rx.srtLatencyMs;
         }
     }
-    if (srtUrl.isEmpty()) {
-        srtUrl = (channel == HdxOutputChannel::Dvi2) ? saved.dvi2SrtUrl : saved.dvi1SrtUrl;
+    if (srtUrl.isEmpty() && foundProf) {
+        srtUrl = (channel == HdxOutputChannel::Dvi2) ? prof.dvi2SrtUrl : prof.dvi1SrtUrl;
     }
 
     HdxOutputConfig cfg;
     cfg.srtUrl = srtUrl;
     cfg.bitrateKbps = a.value(QStringLiteral("bitrateKbps"))
-                          .toInt(channel == HdxOutputChannel::Dvi2 ? saved.dvi2BitrateKbps : saved.dvi1BitrateKbps);
+                          .toInt(channel == HdxOutputChannel::Dvi2 ? (foundProf ? prof.dvi2BitrateKbps : 2000)
+                                                                   : (foundProf ? prof.dvi1BitrateKbps : 4000));
     cfg.srtLatencyMs = latencyMs;
     cfg.enableAudio = a.value(QStringLiteral("enableAudio")).toBool(channel == HdxOutputChannel::Dvi1);
-    cfg.sourceName = a.value(QStringLiteral("sourceName")).toString().trimmed();
+    cfg.sourceName = a.value(QStringLiteral("sourceName"))
+                         .toString(channel == HdxOutputChannel::Dvi2 ? prof.dvi2SourceName : prof.dvi1SourceName)
+                         .trimmed();
 
+    const QString targetId = prof.id.isEmpty() ? QStringLiteral("hdx_default") : prof.id;
     QString err;
     bool ok = false;
-    auto runStart = [&]() { ok = HdxOutputManager::instance().start(channel, cfg, &err); };
+    auto runStart = [&]() { ok = HdxOutputManager::instance().start(targetId, channel, cfg, &err); };
     if (g_ctx.dock) {
         QMetaObject::invokeMethod(g_ctx.dock, runStart, Qt::BlockingQueuedConnection);
     } else {
@@ -1468,6 +1512,7 @@ void handleHdxOutputStart(obs_data_t *req, obs_data_t *resp, void *)
 
     QJsonObject out = HdxOutputManager::instance().statusJson();
     out.insert(QStringLiteral("ok"), ok);
+    out.insert(QStringLiteral("deviceId"), targetId);
     if (!ok) out.insert(QStringLiteral("error"), err);
     writeJsonToObsData(out, resp);
 }
@@ -1475,14 +1520,25 @@ void handleHdxOutputStart(obs_data_t *req, obs_data_t *resp, void *)
 void handleHdxOutputStop(obs_data_t *req, obs_data_t *resp, void *)
 {
     const QJsonObject a = requestJson(req);
+    const QString devQuery = a.value(QStringLiteral("device")).toString().trimmed();
     const QString chStr = a.value(QStringLiteral("channel")).toString(QStringLiteral("all")).toLower();
+
     auto runStop = [&]() {
-        if (chStr == QLatin1String("dvi1") || chStr == QLatin1String("1")) {
-            HdxOutputManager::instance().stop(HdxOutputChannel::Dvi1);
-        } else if (chStr == QLatin1String("dvi2") || chStr == QLatin1String("2")) {
-            HdxOutputManager::instance().stop(HdxOutputChannel::Dvi2);
-        } else {
+        if (devQuery.isEmpty() && chStr == QLatin1String("all")) {
             HdxOutputManager::instance().stopAll();
+            return;
+        }
+        HdxDeviceProfile p;
+        if (!HdxOutputManager::instance().findDevice(devQuery, p)) {
+            if (chStr == QLatin1String("all")) HdxOutputManager::instance().stopAll();
+            return;
+        }
+        if (chStr == QLatin1String("dvi1") || chStr == QLatin1String("1")) {
+            HdxOutputManager::instance().stop(p.id, HdxOutputChannel::Dvi1);
+        } else if (chStr == QLatin1String("dvi2") || chStr == QLatin1String("2")) {
+            HdxOutputManager::instance().stop(p.id, HdxOutputChannel::Dvi2);
+        } else {
+            HdxOutputManager::instance().stopDevice(p.id);
         }
     };
     if (g_ctx.dock) {
@@ -1725,28 +1781,37 @@ const std::vector<RequestSpec> &requestSpecs()
          "Envia un comando CV en texto UTF-8 a traves de la API OSC (:8080) de MeetingHost (util cuando HIDL directo esta bloqueado por SELinux).",
          {kDev, {"command", "string", true, "Comando CV UTF-8 para camera.execCvCommand."}},
          "{ok, device, raw}", handleKandaoOmniCv, false},
-        // 9. Salidas PhoenixHDX (DVI 1 / DVI 2 por SRT)
+        // 9. Salidas PhoenixHDX (Multi-HDX · DVI 1 / DVI 2 por SRT)
+        {"hdx_list_devices",
+         "Descubre equipos PhoenixHDX en la red por mDNS (_hdx._tcp / _hdxtp._tcp) y lista todos los equipos registrados junto con el estado de sus salidas DVI 1 y DVI 2.",
+         {{"scan", "boolean", false, "Escanear la red por mDNS antes de responder (defecto true)."},
+          {"timeoutMs", "integer", false, "Tiempo de escaneo mDNS en ms (defecto 2000).", 500, 10000}},
+         "{ok, deviceCount, activeOutputs, devices[{id, name, hdxUrl, dvi1{}, dvi2{}}]}",
+         handleHdxListDevices, true},
         {"hdx_output_status",
-         "Estado de las salidas SRT hacia PhoenixHDX (DVI 1 y DVI 2). Si se pasa 'hdxUrl', consulta /api/v1/rx del equipo para devolver sus URLs SRT y estado del receptor.",
-         {{"hdxUrl", "string", false, "IP o URL del equipo PhoenixHDX (opcional)."},
+         "Estado de todas las salidas SRT hacia los equipos PhoenixHDX registrados (DVI 1 y DVI 2). Si se pasa 'device' o 'hdxUrl', consulta /api/v1/rx del equipo.",
+         {{"device", "string", false, "Nombre, id o URL de un PhoenixHDX registrado (opcional)."},
+          {"hdxUrl", "string", false, "IP o URL del equipo PhoenixHDX (opcional)."},
           {"passwordOrToken", "string", false, "Clave admin o token Bearer del PhoenixHDX (opcional)."}},
-         "{ok, hdxUrl, dvi1{running, srtUrl, sourceName, bitrateKbps}, dvi2{...}, hdxRx?{...}}",
+         "{ok, deviceCount, activeOutputs, devices[], hdxRx?{...}}",
          handleHdxOutputStatus, true},
         {"hdx_output_start",
-         "Inicia una salida SRT desde OBS hacia DVI 1 (DaVinci #2, hasta 1080p+AAC) o DVI 2 (DM642 #1, 720p Baseline 0 B-frames 1-ref). Si se omite 'srtUrl', la obtiene automaticamente de /api/v1/rx del PhoenixHDX. Con 'sourceName' envia esa escena/fuente especifica en lugar de Program.",
-         {{"channel", "string", false, "Salida destino: 'dvi1' o 'dvi2' (defecto 'dvi1').", nan, nan, {"dvi1", "dvi2"}},
+         "Inicia una salida SRT desde OBS hacia DVI 1 (DaVinci #2, hasta 1080p+AAC) o DVI 2 (DM642 #1, 720p Baseline 0 B-frames 1-ref) de cualquiera de los equipos PhoenixHDX. Soporta multiples HDX y salidas simultaneas.",
+         {{"device", "string", false, "Nombre, id o URL del PhoenixHDX destino (ver hdx_list_devices)."},
+          {"channel", "string", false, "Salida destino: 'dvi1' o 'dvi2' (defecto 'dvi1').", nan, nan, {"dvi1", "dvi2"}},
           {"hdxUrl", "string", false, "IP o URL del PhoenixHDX para consultar /api/v1/rx."},
           {"passwordOrToken", "string", false, "Clave admin o token Bearer del PhoenixHDX."},
-          {"srtUrl", "string", false, "URL SRT explicita (si se omite se obtiene del PhoenixHDX o la guardada)."},
+          {"srtUrl", "string", false, "URL SRT explicita (si se omite se obtiene de /api/v1/rx o la guardada)."},
           {"sourceName", "string", false, "Escena o fuente especifica de OBS a enviar (vacio = Program)."},
           {"bitrateKbps", "integer", false, "Bitrate de video en kbps.", 500, 15000},
           {"srtLatencyMs", "integer", false, "Latencia SRT en ms (defecto 80).", 20, 1000},
           {"enableAudio", "boolean", false, "Enviar audio AAC (solo DVI 1, defecto true)."}},
-         "{ok, dvi1{}, dvi2{}, error?}", handleHdxOutputStart, false},
+         "{ok, deviceId, deviceCount, activeOutputs, devices[], error?}", handleHdxOutputStart, false},
         {"hdx_output_stop",
-         "Detiene la salida SRT hacia PhoenixHDX ('dvi1', 'dvi2' o 'all').",
-         {{"channel", "string", false, "Salida a detener: 'dvi1', 'dvi2' o 'all' (defecto 'all').", nan, nan, {"dvi1", "dvi2", "all"}}},
-         "{ok, dvi1{}, dvi2{}}", handleHdxOutputStop, false},
+         "Detiene una o todas las salidas SRT hacia uno o todos los PhoenixHDX.",
+         {{"device", "string", false, "Nombre, id o URL del PhoenixHDX (vacio con channel='all' detiene todos)."},
+          {"channel", "string", false, "Salida a detener: 'dvi1', 'dvi2' o 'all' (defecto 'all').", nan, nan, {"dvi1", "dvi2", "all"}}},
+         "{ok, deviceCount, activeOutputs, devices[]}", handleHdxOutputStop, false},
     };
     return specs;
 }

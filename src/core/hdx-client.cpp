@@ -1,5 +1,7 @@
 #include "core/hdx-client.hpp"
 
+#include "core/mdns-browser.hpp"
+
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -229,6 +231,44 @@ bool HdxClient::setDvi2Mode(const QString &hostOrUrl, const QString &passwordOrT
         *errorOut = r.error;
     }
     return r.ok;
+}
+
+QList<HdxDiscoveredDevice> HdxClient::discover(int timeoutMs)
+{
+    QList<HdxDiscoveredDevice> out;
+    QMap<QString, HdxDiscoveredDevice> byHost;
+
+    MdnsBrowser browser;
+    QObject::connect(&browser, &MdnsBrowser::serviceFound, &browser, [&](const MdnsService &svc) {
+        const QString ip = svc.address.toString();
+        const QString host = !ip.isEmpty() ? ip : svc.host;
+        if (host.isEmpty()) return;
+        const quint16 port = svc.port ? svc.port : 8080;
+        const QString key = host.toLower();
+        if (byHost.contains(key)) return;
+
+        HdxDiscoveredDevice d;
+        d.host = host;
+        d.port = port;
+        d.name = svc.name.isEmpty() ? host : svc.name;
+        d.serviceType = svc.type;
+        d.baseUrl = (port == 80) ? QStringLiteral("http://%1").arg(host)
+                                 : QStringLiteral("http://%1:%2").arg(host).arg(port);
+        d.id = QStringLiteral("hdx_%1").arg(host).replace(QLatin1Char('.'), QLatin1Char('_'))
+                   .replace(QLatin1Char(':'), QLatin1Char('_'));
+        byHost.insert(key, d);
+    });
+
+    browser.start({QStringLiteral("_hdx._tcp.local"), QStringLiteral("_hdxtp._tcp.local")}, timeoutMs);
+    QEventLoop loop;
+    QObject::connect(&browser, &MdnsBrowser::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(timeoutMs + 400, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    for (auto it = byHost.cbegin(); it != byHost.cend(); ++it) {
+        out.append(it.value());
+    }
+    return out;
 }
 
 } // namespace netdev
