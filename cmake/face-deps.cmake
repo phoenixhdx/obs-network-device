@@ -86,7 +86,12 @@ if(WIN32)
   endif()
   set(_ort_lib_names "onnxruntime.dll")
 elseif(APPLE)
-  if(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64" OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64"))
+  set(_ort_universal OFF)
+  if(CMAKE_OSX_ARCHITECTURES MATCHES "arm64" AND CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+    # Universal plugin: merge osx-arm64 + osx-x64 into one fat libonnxruntime.dylib below.
+    set(_ort_universal ON)
+    set(_ort_rid "osx-arm64")
+  elseif(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64" OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64"))
     set(_ort_rid "osx-x64")
   else()
     set(_ort_rid "osx-arm64")
@@ -123,6 +128,29 @@ if(NETDEV_FACE_ORT)
     if(EXISTS "${_ndf_pkg}" AND NOT EXISTS "${_ort_dir}/runtimes/${_ort_rid}/native")
       file(ARCHIVE_EXTRACT INPUT "${_ndf_pkg}" DESTINATION "${_ort_dir}"
            PATTERNS "build/native/include/*" "runtimes/${_ort_rid}/native/*" "LICENSE" "ThirdPartyNotices.txt")
+    endif()
+    if(APPLE AND _ort_universal)
+      if(EXISTS "${_ndf_pkg}" AND NOT EXISTS "${_ort_dir}/runtimes/osx-x64/native")
+        file(ARCHIVE_EXTRACT INPUT "${_ndf_pkg}" DESTINATION "${_ort_dir}" PATTERNS "runtimes/osx-x64/native/*")
+      endif()
+      set(_ort_fat "${_ort_dir}/runtimes/osx-universal/native/libonnxruntime.dylib")
+      if(NOT EXISTS "${_ort_fat}"
+         AND EXISTS "${_ort_dir}/runtimes/osx-arm64/native/libonnxruntime.dylib"
+         AND EXISTS "${_ort_dir}/runtimes/osx-x64/native/libonnxruntime.dylib")
+        file(MAKE_DIRECTORY "${_ort_dir}/runtimes/osx-universal/native")
+        execute_process(
+          COMMAND lipo -create
+                  "${_ort_dir}/runtimes/osx-arm64/native/libonnxruntime.dylib"
+                  "${_ort_dir}/runtimes/osx-x64/native/libonnxruntime.dylib"
+                  -output "${_ort_fat}"
+          RESULT_VARIABLE _ort_lipo_rc)
+        if(NOT _ort_lipo_rc EQUAL 0)
+          message(WARNING "face tracking: lipo could not merge the universal ONNX Runtime (${_ort_lipo_rc})")
+        endif()
+      endif()
+      if(EXISTS "${_ort_fat}")
+        set(_ort_rid "osx-universal")
+      endif()
     endif()
     if(EXISTS "${_ort_dir}/build/native/include/onnxruntime_cxx_api.h")
       set(NETDEV_ORT_INCLUDE_DIR "${_ort_dir}/build/native/include")
