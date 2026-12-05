@@ -2,6 +2,7 @@
 
 #include "core/device-types.hpp"
 #include "core/kandao-client.hpp"
+#include "core/kandao-discovery.hpp"
 #include "core/panorama-scanner.hpp"
 #include "core/panorama-store.hpp"
 #include "input/joystick-controller.hpp"
@@ -102,6 +103,8 @@ private slots:
     void onOpenSettingsClicked();
     void onKandaoLiveToggled(bool enabled);
     void onKandaoSourceDemand(bool demanded);
+    void onKandaoFindClicked();
+    void onKandaoFindFinished();
     void onAssistModeChanged(int index);
     void onKandaoLivePanoramaReady(const QImage &pano);
     void onKandaoAudioUpdated(const KandaoAudioEvent &ev);
@@ -188,6 +191,10 @@ private:
 
     // Kandao setup controls inside Settings dialog
     QLineEdit *m_kandaoUrlEdit = nullptr;
+    QPushButton *m_kandaoFindBtn = nullptr;
+    QLabel *m_kandaoFindLabel = nullptr;
+    KandaoDiscovery *m_kandaoDiscovery = nullptr;
+    QVector<KandaoDevice> m_kandaoFound;
     QLineEdit *m_kandaoCamLeftEdit = nullptr;
     QLineEdit *m_kandaoCamRightEdit = nullptr;
     QDoubleSpinBox *m_kandaoCropTopSpin = nullptr;

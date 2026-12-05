@@ -1,6 +1,8 @@
 #include "core/fisheye-stitcher.hpp"
 #include "core/kandao-client.hpp"
 #include "core/kandao-panorama-hub.hpp"
+#include "core/kandao-discovery.hpp"
+#include "core/mdns-browser.hpp"
 #include "core/panorama-builder.hpp"
 #include "core/panorama-store.hpp"
 #include "core/stream-options.hpp"
@@ -19,6 +21,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 
 using namespace netdev;
@@ -907,6 +910,101 @@ void testKandaoPanoramaHub()
     CHECK((changes == QVector<bool>{true, false}));
 }
 
+void testMdnsAndKandaoDiscovery()
+{
+    QByteArray p;
+    const auto u16 = [&p](int v) {
+        p.append(static_cast<char>((v >> 8) & 0xff));
+        p.append(static_cast<char>(v & 0xff));
+    };
+    const auto u32 = [&](quint32 v) {
+        u16(static_cast<int>(v >> 16));
+        u16(static_cast<int>(v & 0xffff));
+    };
+    const auto label = [&p](const char *l) {
+        p.append(static_cast<char>(std::strlen(l)));
+        p.append(l);
+    };
+    const auto ptr = [&p](int off) {
+        p.append(static_cast<char>(0xC0 | (off >> 8)));
+        p.append(static_cast<char>(off & 0xff));
+    };
+    // Answer as NsdManager sends it: PTR + SRV/TXT/A in the additional section, compressed.
+    u16(0); u16(0x8400); u16(0); u16(1); u16(0); u16(3);
+    const int typeOff = p.size();
+    label("_http"); label("_tcp");
+    const int localOff = p.size();
+    label("local"); p.append('\0');
+    u16(12); u16(1); u32(4500);
+    const int rdlenAt = p.size();
+    u16(0);
+    const int instOff = p.size();
+    label("Kandao-MultiStreamer"); ptr(typeOff);
+    p[rdlenAt + 1] = static_cast<char>(p.size() - instOff);
+    // SRV
+    ptr(instOff); u16(33); u16(0x8001); u32(120);
+    const int srvLen = p.size(); u16(0);
+    const int srvStart = p.size();
+    u16(0); u16(0); u16(8088);
+    const int hostOff = p.size();
+    label("android-1234"); ptr(localOff);
+    p[srvLen + 1] = static_cast<char>(p.size() - srvStart);
+    // TXT
+    ptr(instOff); u16(16); u16(0x8001); u32(4500);
+    const int txtLen = p.size(); u16(0);
+    const int txtStart = p.size();
+    label("cameras=0,2,3"); label("basePort=9000"); label("res=1280x720"); label("flag");
+    p[txtLen + 1] = static_cast<char>(p.size() - txtStart);
+    // A
+    ptr(hostOff); u16(1); u16(0x8001); u32(120); u16(4);
+    p.append(static_cast<char>(192)); p.append(static_cast<char>(168)); p.append(static_cast<char>(1)); p.append(static_cast<char>(50));
+
+    QVector<MdnsRecord> recs;
+    CHECK(MdnsBrowser::parsePacket(p, recs));
+    CHECK(recs.size() == 4);
+    if (recs.size() == 4) {
+        CHECK(recs[0].type == MdnsRecord::PTR);
+        CHECK(recs[0].name.join('.') == QStringLiteral("_http._tcp.local"));
+        CHECK(recs[0].target.join('.') == QStringLiteral("Kandao-MultiStreamer._http._tcp.local"));
+        CHECK(recs[1].type == MdnsRecord::SRV && recs[1].port == 8088);
+        CHECK(recs[1].name.value(0) == QStringLiteral("Kandao-MultiStreamer"));
+        CHECK(recs[1].target.join('.') == QStringLiteral("android-1234.local"));
+        CHECK(recs[2].txt.value(QStringLiteral("cameras")) == QStringLiteral("0,2,3"));
+        CHECK(recs[2].txt.value(QStringLiteral("baseport")) == QStringLiteral("9000"));
+        CHECK(recs[2].txt.contains(QStringLiteral("flag")));
+        CHECK(recs[3].type == MdnsRecord::A && recs[3].address == QHostAddress(QStringLiteral("192.168.1.50")));
+    }
+    // Truncated or looping packets are rejected, a query is not an answer.
+    CHECK(!MdnsBrowser::parsePacket(p.left(40), recs));
+    QByteArray loop = p.left(12);
+    loop[7] = 1; // one answer whose name points to itself
+    loop.append(static_cast<char>(0xC0)); loop.append(static_cast<char>(12));
+    CHECK(!MdnsBrowser::parsePacket(loop, recs));
+    const QByteArray q = MdnsBrowser::buildQuery({{MdnsBrowser::splitName(QStringLiteral("_hdx._tcp")), MdnsRecord::PTR}});
+    CHECK(q.size() == 12 + 17 + 4); // 4_hdx 4_tcp 5local 0, type, class
+    CHECK(!MdnsBrowser::parsePacket(q, recs));
+    CHECK(MdnsBrowser::splitName(QStringLiteral("_hdx._tcp.local")).size() == 3);
+
+    // Kandao: the TXT pre-filter and the /api/status confirmation.
+    MdnsService svc;
+    svc.txt.insert(QStringLiteral("cameras"), QStringLiteral("0,2,3"));
+    svc.txt.insert(QStringLiteral("baseport"), QStringLiteral("9000"));
+    CHECK(KandaoDiscovery::looksLikeMultiStreamer(svc));
+    MdnsService printer;
+    printer.txt.insert(QStringLiteral("path"), QStringLiteral("/"));
+    CHECK(!KandaoDiscovery::looksLikeMultiStreamer(printer));
+    const QByteArray statusJson = R"({"running":true,"ip":"192.168.1.50","webPort":8088,"rtspPort":8554,
+        "onvifEnabled":true,"onvifUrl":"http://192.168.1.50:8088/onvif/device_service","mdnsRegistered":true,
+        "mdnsName":"Kandao Sala 2","availableCameras":[],"config":{"cameras":"0,2,3"},
+        "channels":[{"cameraId":"2","port":9002},{"cameraId":"3","port":9003}]})";
+    KandaoDevice dev;
+    CHECK(KandaoDiscovery::parseStatus(QJsonDocument::fromJson(statusJson).object(), dev));
+    CHECK(dev.name == QStringLiteral("Kandao Sala 2"));
+    CHECK((dev.cameras == QStringList{QStringLiteral("2"), QStringLiteral("3")}));
+    CHECK(dev.onvifUrl.endsWith(QStringLiteral("/onvif/device_service")));
+    CHECK(!KandaoDiscovery::parseStatus(QJsonDocument::fromJson(R"({"status":"ok","webPort":80})").object(), dev));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -925,6 +1023,7 @@ int main(int argc, char *argv[])
     testPanoramaAreaZoomMapping();
     testFisheyeStitcherAndKandaoClient();
     testKandaoPanoramaHub();
+    testMdnsAndKandaoDiscovery();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "%d test check(s) FAILED.\n", g_failures);

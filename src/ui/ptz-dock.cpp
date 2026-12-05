@@ -1,5 +1,7 @@
 #include "ptz-dock.hpp"
 
+#include <QMenu>
+
 #include "core/device-registry.hpp"
 #include "core/kandao-panorama-hub.hpp"
 #include "core/obs-frame-capture.hpp"
@@ -392,7 +394,17 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
     urlRow->addWidget(new QLabel(QStringLiteral("URL Kandao:"), tab));
     m_kandaoUrlEdit = new QLineEdit(ks.baseUrl, tab);
     urlRow->addWidget(m_kandaoUrlEdit, 1);
+    m_kandaoFindBtn = new QPushButton(QStringLiteral("Buscar en la red"), tab);
+    m_kandaoFindBtn->setToolTip(QStringLiteral("Busca la app Kandao MultiStreamer del celular de la Kandao (mDNS) "
+                                               "y la confirma con su /api/status"));
+    connect(m_kandaoFindBtn, &QPushButton::clicked, this, &PtzDockWidget::onKandaoFindClicked);
+    urlRow->addWidget(m_kandaoFindBtn);
     layout->addLayout(urlRow);
+    m_kandaoFindLabel = new QLabel(tab);
+    m_kandaoFindLabel->setWordWrap(true);
+    m_kandaoFindLabel->setStyleSheet(QStringLiteral("color: #9ca3af;"));
+    m_kandaoFindLabel->setVisible(false);
+    layout->addWidget(m_kandaoFindLabel);
 
     auto *lensRow = new QHBoxLayout();
     lensRow->addWidget(new QLabel(QStringLiteral("Lente Izq:"), tab));
@@ -639,6 +651,54 @@ void PtzDockWidget::onKandaoLiveToggled(bool enabled)
         m_audioSuggestBtn->setVisible(false);
         syncPanoramaViews();
     }
+}
+
+void PtzDockWidget::onKandaoFindClicked()
+{
+    if (!m_kandaoDiscovery) {
+        m_kandaoDiscovery = new KandaoDiscovery(this);
+        connect(m_kandaoDiscovery, &KandaoDiscovery::kandaoFound, this,
+                [this](const KandaoDevice &dev) { m_kandaoFound.append(dev); });
+        connect(m_kandaoDiscovery, &KandaoDiscovery::finished, this, &PtzDockWidget::onKandaoFindFinished);
+    }
+    if (m_kandaoDiscovery->isRunning()) {
+        return;
+    }
+    m_kandaoFound.clear();
+    m_kandaoFindBtn->setEnabled(false);
+    m_kandaoFindBtn->setText(QStringLiteral("Buscando..."));
+    m_kandaoFindLabel->setVisible(false);
+    m_kandaoDiscovery->start(3000); // emits finished also when it cannot start
+}
+
+void PtzDockWidget::onKandaoFindFinished()
+{
+    m_kandaoFindBtn->setEnabled(true);
+    m_kandaoFindBtn->setText(QStringLiteral("Buscar en la red"));
+    m_kandaoFindLabel->setVisible(true);
+    const auto describe = [](const KandaoDevice &d) {
+        return QStringLiteral("%1 (%2, camaras %3)").arg(d.name, d.baseUrl, d.cameras.join(QLatin1Char(',')));
+    };
+    const auto choose = [this, describe](const KandaoDevice &d) {
+        m_kandaoUrlEdit->setText(d.baseUrl);
+        m_kandaoFindLabel->setText(QStringLiteral("Encontrada: %1. Guarda la configuracion para usarla.").arg(describe(d)));
+    };
+    if (m_kandaoFound.isEmpty()) {
+        m_kandaoFindLabel->setText(QStringLiteral("No se encontro ninguna Kandao. Revisa que la app Kandao MultiStreamer "
+                                                  "este corriendo en el celular de la Kandao y en la misma red que esta PC."));
+        return;
+    }
+    if (m_kandaoFound.size() == 1) {
+        choose(m_kandaoFound.first());
+        return;
+    }
+    QMenu menu(m_kandaoFindBtn);
+    for (const KandaoDevice &d : m_kandaoFound) {
+        QAction *a = menu.addAction(describe(d));
+        connect(a, &QAction::triggered, this, [choose, d]() { choose(d); });
+    }
+    m_kandaoFindLabel->setText(QStringLiteral("Se encontraron %1 Kandao: elegi una.").arg(m_kandaoFound.size()));
+    menu.exec(m_kandaoFindBtn->mapToGlobal(QPoint(0, m_kandaoFindBtn->height())));
 }
 
 void PtzDockWidget::onKandaoSourceDemand(bool demanded)
