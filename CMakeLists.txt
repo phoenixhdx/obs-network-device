@@ -100,6 +100,10 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/mcp/mcp-service.cpp
   src/ui/face-tracking-settings-dialog.hpp
   src/ui/face-tracking-settings-dialog.cpp
+  src/output/hdx-srt-sender.hpp
+  src/output/hdx-srt-sender.cpp
+  src/ui/hdx-output-dialog.hpp
+  src/ui/hdx-output-dialog.cpp
 )
 
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES

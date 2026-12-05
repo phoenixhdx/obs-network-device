@@ -15,6 +15,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "source/kandao-panorama-source.hpp"
 #include "core/kandao-panorama-hub.hpp"
 #include "mcp/mcp-service.hpp"
+#include "output/hdx-srt-sender.hpp"
+#include "ui/hdx-output-dialog.hpp"
 #include "ui/mcp-settings-dialog.hpp"
 #include "ui/device-explorer-dialog.hpp"
 #include "ui/ptz-dock.hpp"
@@ -466,6 +468,7 @@ bool obs_module_load(void)
     netdev::KandaoPanoramaHub::instance();
     registerNetworkDeviceSource();
     registerKandaoPanoramaSource();
+    netdev::registerHdxOutputFilter();
 
     auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
     QString storageDir;
@@ -530,6 +533,15 @@ bool obs_module_load(void)
         });
     }
 
+    auto *hdxOutToolsAction = static_cast<QAction *>(
+        obs_frontend_add_tools_menu_qaction("Salidas PhoenixHDX (DVI 1 / DVI 2)..."));
+    if (hdxOutToolsAction) {
+        QObject::connect(hdxOutToolsAction, &QAction::triggered, hdxOutToolsAction, []() {
+            netdev::HdxOutputDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));
+            dlg.exec();
+        });
+    }
+
     obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
     obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
@@ -542,13 +554,16 @@ void obs_module_post_load(void)
     netdev::ObsWebSocketBridge::instance().setReferenceDock(g_refDock);
     // The same requests as MCP tools, on a local port (Tools > MCP server).
     if (char *mcpPath = obs_module_config_path("")) {
-        netdev::McpService::instance().start(QString::fromUtf8(mcpPath));
+        const QString cfgDir = QString::fromUtf8(mcpPath);
+        netdev::McpService::instance().start(cfgDir);
+        netdev::HdxOutputManager::instance().initialize(cfgDir);
         bfree(mcpPath);
     }
 }
 
 void obs_module_unload(void)
 {
+    netdev::HdxOutputManager::instance().shutdown();
     netdev::McpService::instance().stop();
     netdev::ObsWebSocketBridge::instance().shutdown();
     cleanupContextMenuFilter();
