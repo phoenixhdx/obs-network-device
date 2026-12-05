@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPointer>
 #include <QString>
 
@@ -27,6 +29,12 @@ public:
     void shutdown();
 
     void emitKandaoAudioEvent(const KandaoAudioEvent &ev);
+
+    // The same requests for the MCP server (src/mcp): tool definitions with JSON Schema,
+    // a call (any thread but the UI one, like obs-websocket's) and the agent instructions.
+    static QJsonArray mcpTools();
+    static QJsonObject callRequest(const QString &name, const QJsonObject &args, bool &known);
+    static QString agentInstructions();
     bool isRegistered() const { return m_vendor != nullptr; }
 
 private:

@@ -21,6 +21,8 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/core/kandao-discovery.cpp
   ${NETDEV_ROOT}/src/core/mdns-browser.hpp
   ${NETDEV_ROOT}/src/core/mdns-browser.cpp
+  ${NETDEV_ROOT}/src/mcp/mcp-server.hpp
+  ${NETDEV_ROOT}/src/mcp/mcp-server.cpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.hpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.cpp
   ${NETDEV_ROOT}/src/onvif/ws-discovery.hpp

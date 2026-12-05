@@ -6,6 +6,7 @@
 #include "core/panorama-builder.hpp"
 #include "core/panorama-store.hpp"
 #include "core/stream-options.hpp"
+#include "mcp/mcp-server.hpp"
 #include "onvif/onvif-auth.hpp"
 #include "onvif/onvif-client.hpp"
 #include "onvif/ws-discovery.hpp"
@@ -14,7 +15,10 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QImage>
+#include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QTcpSocket>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -1008,6 +1012,154 @@ void testMdnsAndKandaoDiscovery()
     CHECK(!KandaoDiscovery::parseStatus(QJsonDocument::fromJson(R"({"status":"ok","webPort":80})").object(), dev));
 }
 
+class FakeTools : public McpToolProvider {
+public:
+    QString serverVersion() const override { return QStringLiteral("9.9.9"); }
+    QString instructions() const override { return QStringLiteral("Use the cameras."); }
+    QJsonArray tools() const override
+    {
+        QJsonObject t;
+        t.insert(QStringLiteral("name"), QStringLiteral("capture_snapshot"));
+        t.insert(QStringLiteral("description"), QStringLiteral("snap"));
+        t.insert(QStringLiteral("inputSchema"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}});
+        return QJsonArray{t};
+    }
+    QJsonObject callTool(const QString &name, const QJsonObject &args, bool &known) override
+    {
+        known = name == QLatin1String("capture_snapshot") || name == QLatin1String("fail");
+        lastArgs = args;
+        if (name == QLatin1String("fail")) {
+            return QJsonObject{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no camera")}};
+        }
+        return QJsonObject{{QStringLiteral("ok"), true},
+                           {QStringLiteral("width"), 4},
+                           {QStringLiteral("mimeType"), QStringLiteral("image/jpeg")},
+                           {QStringLiteral("imageBase64"), QStringLiteral("QUJD")},
+                           {QStringLiteral("dataUri"), QStringLiteral("data:image/jpeg;base64,QUJD")}};
+    }
+    QJsonObject lastArgs;
+};
+
+QJsonObject rpc(int id, const char *method, const QJsonObject &params = QJsonObject())
+{
+    return QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                       {QStringLiteral("id"), id},
+                       {QStringLiteral("method"), QString::fromLatin1(method)},
+                       {QStringLiteral("params"), params}};
+}
+
+// Sends one raw HTTP request and returns the whole response (the server answers on the
+// same thread, so the event loop is pumped here).
+QByteArray httpExchange(quint16 port, const QByteArray &request)
+{
+    QTcpSocket sock;
+    sock.connectToHost(QHostAddress::LocalHost, port);
+    QElapsedTimer t;
+    t.start();
+    while (sock.state() != QAbstractSocket::ConnectedState && t.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    sock.write(request);
+    QByteArray out;
+    while (t.elapsed() < 3000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        out += sock.readAll();
+        const int he = out.indexOf("\r\n\r\n");
+        if (he >= 0) {
+            const int cl = out.indexOf("Content-Length: ");
+            const int len = cl >= 0 ? out.mid(cl + 16, out.indexOf("\r\n", cl) - cl - 16).toInt() : 0;
+            if (out.size() >= he + 4 + len) {
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+void testMcpServer()
+{
+    FakeTools tools;
+    McpServer server(&tools);
+
+    // JSON-RPC
+    QJsonObject init = server.handleMessage(rpc(1, "initialize", {{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")}}));
+    QJsonObject r = init.value(QStringLiteral("result")).toObject();
+    CHECK(r.value(QStringLiteral("protocolVersion")).toString() == QStringLiteral("2025-03-26"));
+    CHECK(r.value(QStringLiteral("capabilities")).toObject().contains(QStringLiteral("tools")));
+    CHECK(r.value(QStringLiteral("serverInfo")).toObject().value(QStringLiteral("version")).toString() == QStringLiteral("9.9.9"));
+    CHECK(r.value(QStringLiteral("instructions")).toString() == QStringLiteral("Use the cameras."));
+    CHECK(McpServer::negotiateProtocol(QStringLiteral("1999-01-01")) == QStringLiteral("2025-06-18"));
+    CHECK(server.handleMessage(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                                           {QStringLiteral("method"), QStringLiteral("notifications/initialized")}})
+              .isEmpty());
+    CHECK(server.handleMessage(rpc(2, "ping")).contains(QStringLiteral("result")));
+    const QJsonArray list =
+        server.handleMessage(rpc(3, "tools/list")).value(QStringLiteral("result")).toObject().value(QStringLiteral("tools")).toArray();
+    CHECK(list.size() == 1 && list[0].toObject().value(QStringLiteral("name")).toString() == QStringLiteral("capture_snapshot"));
+
+    // tools/call: the JPEG comes out as an image item, not in the text
+    r = server.handleMessage(rpc(4, "tools/call", {{QStringLiteral("name"), QStringLiteral("capture_snapshot")},
+                                                    {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("maxWidth"), 640}}}}))
+            .value(QStringLiteral("result")).toObject();
+    CHECK(tools.lastArgs.value(QStringLiteral("maxWidth")).toInt() == 640);
+    const QJsonArray content = r.value(QStringLiteral("content")).toArray();
+    CHECK(content.size() == 2);
+    CHECK(content[0].toObject().value(QStringLiteral("type")).toString() == QStringLiteral("text"));
+    CHECK(!content[0].toObject().value(QStringLiteral("text")).toString().contains(QStringLiteral("QUJD")));
+    CHECK(content[1].toObject().value(QStringLiteral("type")).toString() == QStringLiteral("image"));
+    CHECK(content[1].toObject().value(QStringLiteral("data")).toString() == QStringLiteral("QUJD"));
+    CHECK(content[1].toObject().value(QStringLiteral("mimeType")).toString() == QStringLiteral("image/jpeg"));
+    CHECK(!r.value(QStringLiteral("isError")).toBool());
+    CHECK(r.value(QStringLiteral("structuredContent")).toObject().value(QStringLiteral("width")).toInt() == 4);
+
+    r = server.handleMessage(rpc(5, "tools/call", {{QStringLiteral("name"), QStringLiteral("fail")}})).value(QStringLiteral("result")).toObject();
+    CHECK(r.value(QStringLiteral("isError")).toBool());
+    CHECK(server.handleMessage(rpc(6, "tools/call", {{QStringLiteral("name"), QStringLiteral("nope")}}))
+              .value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt() == -32602);
+    CHECK(server.handleMessage(rpc(7, "resources/list")).value(QStringLiteral("error")).toObject().value(QStringLiteral("code")).toInt() == -32601);
+
+    // Nested images (a list of captures) are all extracted.
+    const QJsonObject nested{{QStringLiteral("ok"), true},
+                             {QStringLiteral("shots"), QJsonArray{QJsonObject{{QStringLiteral("imageBase64"), QStringLiteral("AA==")}},
+                                                                  QJsonObject{{QStringLiteral("imageBase64"), QStringLiteral("BB==")},
+                                                                              {QStringLiteral("mimeType"), QStringLiteral("image/png")}}}}};
+    const QJsonArray nc = mcpToolResultFromJson(nested).value(QStringLiteral("content")).toArray();
+    CHECK(nc.size() == 3 && nc[2].toObject().value(QStringLiteral("mimeType")).toString() == QStringLiteral("image/png"));
+
+    // Origin: CLI clients send none; only local pages may call.
+    CHECK(McpServer::originAllowed(QByteArray()));
+    CHECK(McpServer::originAllowed("http://localhost:3000"));
+    CHECK(McpServer::originAllowed("http://127.0.0.1"));
+    CHECK(!McpServer::originAllowed("https://evil.example"));
+    CHECK(!McpServer::originAllowed("http://localhost.evil.example"));
+
+    // Over HTTP on a real local port
+    QString err;
+    CHECK(server.listen(0, &err));
+    const quint16 port = server.port();
+    CHECK(port != 0 && server.isListening());
+    const QByteArray body = QJsonDocument(rpc(10, "initialize")).toJson(QJsonDocument::Compact);
+    QByteArray resp = httpExchange(port, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                                         "Accept: application/json, text/event-stream\r\nContent-Length: " +
+                                             QByteArray::number(body.size()) + "\r\n\r\n" + body);
+    CHECK(resp.startsWith("HTTP/1.1 200"));
+    CHECK(resp.contains("Mcp-Session-Id: "));
+    CHECK(resp.contains("\"protocolVersion\":\"2025-06-18\""));
+
+    const QByteArray note = R"({"jsonrpc":"2.0","method":"notifications/initialized"})";
+    resp = httpExchange(port, "POST /mcp HTTP/1.1\r\nContent-Length: " + QByteArray::number(note.size()) + "\r\n\r\n" + note);
+    CHECK(resp.startsWith("HTTP/1.1 202"));
+    resp = httpExchange(port, "POST /mcp HTTP/1.1\r\nOrigin: https://evil.example\r\nContent-Length: " +
+                                  QByteArray::number(note.size()) + "\r\n\r\n" + note);
+    CHECK(resp.startsWith("HTTP/1.1 403"));
+    resp = httpExchange(port, "GET /mcp HTTP/1.1\r\n\r\n");
+    CHECK(resp.startsWith("HTTP/1.1 405"));
+    resp = httpExchange(port, "POST /mcp HTTP/1.1\r\nContent-Length: 3\r\n\r\n{x}");
+    CHECK(resp.startsWith("HTTP/1.1 400") && resp.contains("-32700"));
+    server.close();
+    CHECK(!server.isListening());
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1027,6 +1179,7 @@ int main(int argc, char *argv[])
     testFisheyeStitcherAndKandaoClient();
     testKandaoPanoramaHub();
     testMdnsAndKandaoDiscovery();
+    testMcpServer();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "%d test check(s) FAILED.\n", g_failures);

@@ -14,6 +14,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "source/network-device-source.hpp"
 #include "source/kandao-panorama-source.hpp"
 #include "core/kandao-panorama-hub.hpp"
+#include "mcp/mcp-service.hpp"
+#include "ui/mcp-settings-dialog.hpp"
 #include "ui/device-explorer-dialog.hpp"
 #include "ui/ptz-dock.hpp"
 #include "ui/reference-dock.hpp"
@@ -519,6 +521,15 @@ bool obs_module_load(void)
         });
     }
 
+    auto *mcpToolsAction = static_cast<QAction *>(
+        obs_frontend_add_tools_menu_qaction(obs_module_text("Mcp.ToolsMenu")));
+    if (mcpToolsAction) {
+        QObject::connect(mcpToolsAction, &QAction::triggered, mcpToolsAction, []() {
+            netdev::McpSettingsDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));
+            dlg.exec();
+        });
+    }
+
     obs_frontend_add_event_callback(onFrontendEvent, nullptr);
 
     obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
@@ -529,10 +540,16 @@ void obs_module_post_load(void)
 {
     netdev::ObsWebSocketBridge::instance().initialize(g_storageDir, g_ptzDock);
     netdev::ObsWebSocketBridge::instance().setReferenceDock(g_refDock);
+    // The same requests as MCP tools, on a local port (Tools > MCP server).
+    if (char *mcpPath = obs_module_config_path("")) {
+        netdev::McpService::instance().start(QString::fromUtf8(mcpPath));
+        bfree(mcpPath);
+    }
 }
 
 void obs_module_unload(void)
 {
+    netdev::McpService::instance().stop();
     netdev::ObsWebSocketBridge::instance().shutdown();
     cleanupContextMenuFilter();
     if (!g_frontendExited) {
