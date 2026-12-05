@@ -2,23 +2,29 @@
 
 #include "core/hdx-client.hpp"
 #include "output/hdx-srt-sender.hpp"
+#include "ui/refcam-text.hpp"
 
 #include <obs.h>
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace netdev {
@@ -46,21 +52,24 @@ QStringList listObsScenesAndSources()
 
 HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId) : QDialog(parent)
 {
-    setWindowTitle(QStringLiteral("Salidas PhoenixHDX (Multi-HDX · DVI 1 / DVI 2 · SRT)"));
-    resize(840, 560);
-    setMinimumSize(720, 480);
+    setWindowTitle(L("Hdx.Title"));
+    resize(880, 600);
+    setMinimumSize(760, 500);
 
     auto *root = new QVBoxLayout(this);
     auto *splitter = new QSplitter(Qt::Horizontal, this);
 
     // --- Left: list of PhoenixHDX units ---
-    auto *leftBox = new QGroupBox(QStringLiteral("Equipos PhoenixHDX"), splitter);
+    auto *leftBox = new QGroupBox(L("Hdx.DevicesGroup"), splitter);
     auto *leftLayout = new QVBoxLayout(leftBox);
 
     auto *leftTop = new QHBoxLayout();
-    auto *scanBtn = new QPushButton(QStringLiteral("Escanear mDNS"), leftBox);
-    auto *addBtn = new QPushButton(QStringLiteral("+ Agregar"), leftBox);
-    auto *remBtn = new QPushButton(QStringLiteral("Quitar"), leftBox);
+    auto *scanBtn = new QPushButton(L("Hdx.ScanMdns"), leftBox);
+    scanBtn->setToolTip(L("Hdx.ScanMdnsTip"));
+    auto *addBtn = new QPushButton(L("Hdx.Add"), leftBox);
+    addBtn->setToolTip(L("Hdx.AddTip"));
+    auto *remBtn = new QPushButton(L("Hdx.Remove"), leftBox);
+    remBtn->setToolTip(L("Hdx.RemoveTip"));
     leftTop->addWidget(scanBtn);
     leftTop->addWidget(addBtn);
     leftTop->addWidget(remBtn);
@@ -69,49 +78,61 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     m_deviceList = new QListWidget(leftBox);
     leftLayout->addWidget(m_deviceList, 1);
 
-    auto *stopAllBtn = new QPushButton(QStringLiteral("Detener todas las salidas"), leftBox);
+    auto *stopAllBtn = new QPushButton(L("Hdx.StopAll"), leftBox);
+    stopAllBtn->setToolTip(L("Hdx.StopAllTip"));
     leftLayout->addWidget(stopAllBtn);
 
-    // --- Right: selected HDX configuration & outputs ---
+    // --- Right: selected HDX configuration, outputs & hardware audio matrix ---
     auto *rightWidget = new QWidget(splitter);
     auto *rightLayout = new QVBoxLayout(rightWidget);
     rightLayout->setContentsMargins(4, 0, 0, 0);
 
-    auto *connBox = new QGroupBox(QStringLiteral("Conexion al equipo seleccionado (/api/v1/rx)"), rightWidget);
+    auto *connBox = new QGroupBox(L("Hdx.ConnGroup"), rightWidget);
     auto *connForm = new QFormLayout(connBox);
     m_nameEdit = new QLineEdit(connBox);
-    m_nameEdit->setPlaceholderText(QStringLiteral("ej. Sala A - HDX 7000"));
+    m_nameEdit->setPlaceholderText(QStringLiteral("Sala A - HDX 7000"));
+    m_nameEdit->setToolTip(L("Hdx.NameTip"));
     m_hdxUrl = new QLineEdit(connBox);
-    m_hdxUrl->setPlaceholderText(QStringLiteral("ej. 192.168.10.200 o http://hdx.local:8080"));
+    m_hdxUrl->setPlaceholderText(QStringLiteral("192.168.10.200 / http://hdx.local:8080"));
+    m_hdxUrl->setToolTip(L("Hdx.UrlTip"));
     m_secret = new QLineEdit(connBox);
     m_secret->setEchoMode(QLineEdit::Password);
-    m_secret->setPlaceholderText(QStringLiteral("Clave admin o Token Bearer"));
-    connForm->addRow(QStringLiteral("Nombre:"), m_nameEdit);
-    connForm->addRow(QStringLiteral("IP / URL HDX:"), m_hdxUrl);
-    connForm->addRow(QStringLiteral("Clave / Token:"), m_secret);
+    m_secret->setPlaceholderText(QStringLiteral("Admin password / Bearer token"));
+    m_secret->setToolTip(L("Hdx.SecretTip"));
+    connForm->addRow(L("Hdx.Name"), m_nameEdit);
+    connForm->addRow(L("Hdx.Url"), m_hdxUrl);
+    connForm->addRow(L("Hdx.Secret"), m_secret);
 
     auto *connBtns = new QHBoxLayout();
-    auto *provisionBtn = new QPushButton(QStringLiteral("Aprovisionar todo en OBS (Cam + DVI-In + Audio)"), connBox);
-    auto *fetchBtn = new QPushButton(QStringLiteral("Leer URLs SRT"), connBox);
-    m_dvi2ModeBtn = new QPushButton(QStringLiteral("DVI 2 -> Secundaria"), connBox);
+    auto *provisionBtn = new QPushButton(L("Hdx.ProvisionBtn"), connBox);
+    provisionBtn->setToolTip(L("Hdx.ProvisionTip"));
+    auto *fetchBtn = new QPushButton(L("Hdx.FetchBtn"), connBox);
+    fetchBtn->setToolTip(L("Hdx.FetchTip"));
+    m_dvi2ModeBtn = new QPushButton(L("Hdx.Dvi2ModeBtn"), connBox);
+    m_dvi2ModeBtn->setToolTip(L("Hdx.Dvi2ModeTip"));
     connBtns->addWidget(provisionBtn);
     connBtns->addWidget(fetchBtn);
     connBtns->addWidget(m_dvi2ModeBtn);
     connForm->addRow(QString(), connBtns);
 
-    m_statusLabel = new QLabel(
-        QStringLiteral("Podes tener multiples equipos HDX activos en simultaneo y enviar Program o una escena/fuente distinta a cada DVI."),
-        connBox);
+    m_statusLabel = new QLabel(L("Hdx.StatusIntro"), connBox);
     m_statusLabel->setWordWrap(true);
     connForm->addRow(m_statusLabel);
     rightLayout->addWidget(connBox);
 
-    auto *outBox = new QGroupBox(QStringLiteral("Salidas SRT del equipo (DVI 1 y DVI 2 independientes)"), rightWidget);
+    auto *tabs = new QTabWidget(rightWidget);
+
+    // Tab 1: SRT Outputs (DVI 1 & DVI 2)
+    auto *outTab = new QWidget(tabs);
+    auto *outTabLayout = new QVBoxLayout(outTab);
+    auto *outBox = new QGroupBox(L("Hdx.OutputsGroup"), outTab);
     auto *outForm = new QFormLayout(outBox);
 
     m_dvi1Url = new QLineEdit(outBox);
-    m_dvi1Url->setPlaceholderText(QStringLiteral("srt://IP:9000?streamid=<clave>"));
+    m_dvi1Url->setPlaceholderText(QStringLiteral("srt://IP:9000?streamid=<key>"));
+    m_dvi1Url->setToolTip(L("Hdx.Dvi1UrlTip"));
     m_dvi1Source = new QComboBox(outBox);
+    m_dvi1Source->setToolTip(L("Hdx.Dvi1SourceTip"));
     m_dvi1Bitrate = new QSpinBox(outBox);
     m_dvi1Bitrate->setRange(500, 15000);
     m_dvi1Bitrate->setSingleStep(250);
@@ -122,13 +143,15 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     auto *d1Row = new QHBoxLayout();
     d1Row->addWidget(m_dvi1Bitrate);
     d1Row->addWidget(m_dvi1Btn, 1);
-    outForm->addRow(QStringLiteral("DVI 1 URL (1080p + AAC):"), m_dvi1Url);
-    outForm->addRow(QStringLiteral("DVI 1 Contenido:"), m_dvi1Source);
-    outForm->addRow(QStringLiteral("DVI 1 Control:"), d1Row);
+    outForm->addRow(L("Hdx.Dvi1Url"), m_dvi1Url);
+    outForm->addRow(L("Hdx.Dvi1Source"), m_dvi1Source);
+    outForm->addRow(L("Hdx.Dvi1Control"), d1Row);
 
     m_dvi2Url = new QLineEdit(outBox);
-    m_dvi2Url->setPlaceholderText(QStringLiteral("srt://IP:9000?streamid=dvi2/<clave>"));
+    m_dvi2Url->setPlaceholderText(QStringLiteral("srt://IP:9000?streamid=dvi2/<key>"));
+    m_dvi2Url->setToolTip(L("Hdx.Dvi2UrlTip"));
     m_dvi2Source = new QComboBox(outBox);
+    m_dvi2Source->setToolTip(L("Hdx.Dvi2SourceTip"));
     m_dvi2Bitrate = new QSpinBox(outBox);
     m_dvi2Bitrate->setRange(500, 6000);
     m_dvi2Bitrate->setSingleStep(250);
@@ -139,20 +162,55 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     auto *d2Row = new QHBoxLayout();
     d2Row->addWidget(m_dvi2Bitrate);
     d2Row->addWidget(m_dvi2Btn, 1);
-    outForm->addRow(QStringLiteral("DVI 2 URL (720p Baseline 1-ref):"), m_dvi2Url);
-    outForm->addRow(QStringLiteral("DVI 2 Contenido:"), m_dvi2Source);
-    outForm->addRow(QStringLiteral("DVI 2 Control:"), d2Row);
+    outForm->addRow(L("Hdx.Dvi2Url"), m_dvi2Url);
+    outForm->addRow(L("Hdx.Dvi2Source"), m_dvi2Source);
+    outForm->addRow(L("Hdx.Dvi2Control"), d2Row);
 
     m_latencyMs = new QSpinBox(outBox);
     m_latencyMs->setRange(20, 1000);
     m_latencyMs->setSingleStep(10);
     m_latencyMs->setSuffix(QStringLiteral(" ms"));
     m_latencyMs->setValue(80);
-    m_enableAudio = new QCheckBox(QStringLiteral("Enviar audio AAC en DVI 1"), outBox);
+    m_latencyMs->setToolTip(L("Hdx.LatencyTip"));
+    m_enableAudio = new QCheckBox(L("Hdx.EnableAudio"), outBox);
     m_enableAudio->setChecked(true);
-    outForm->addRow(QStringLiteral("Latencia SRT:"), m_latencyMs);
+    m_enableAudio->setToolTip(L("Hdx.EnableAudioTip"));
+    outForm->addRow(L("Hdx.Latency"), m_latencyMs);
     outForm->addRow(QString(), m_enableAudio);
-    rightLayout->addWidget(outBox, 1);
+    outTabLayout->addWidget(outBox, 1);
+    tabs->addTab(outTab, L("Hdx.TabOutputs"));
+
+    // Tab 2: Hardware Audio Matrix (/api/v1/audio/matrix & PATCH /api/v1/audio)
+    auto *audioTab = new QWidget(tabs);
+    auto *audioLayout = new QVBoxLayout(audioTab);
+    auto *audioIntro = new QLabel(L("Hdx.AudioIntro"), audioTab);
+    audioIntro->setWordWrap(true);
+    audioLayout->addWidget(audioIntro);
+
+    auto *audioBtnRow = new QHBoxLayout();
+    auto *audioReadBtn = new QPushButton(L("Hdx.AudioReadBtn"), audioTab);
+    audioReadBtn->setToolTip(L("Hdx.AudioReadTip"));
+    auto *audioPutBtn = new QPushButton(L("Hdx.AudioApplyPutBtn"), audioTab);
+    audioPutBtn->setToolTip(L("Hdx.AudioApplyPutTip"));
+    auto *audioPatchBtn = new QPushButton(L("Hdx.AudioApplyPatchBtn"), audioTab);
+    audioPatchBtn->setToolTip(L("Hdx.AudioApplyPatchTip"));
+    audioBtnRow->addWidget(audioReadBtn);
+    audioBtnRow->addWidget(audioPutBtn);
+    audioBtnRow->addWidget(audioPatchBtn);
+    audioBtnRow->addStretch();
+    audioLayout->addLayout(audioBtnRow);
+
+    m_audioMatrixEdit = new QPlainTextEdit(audioTab);
+    m_audioMatrixEdit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_audioMatrixEdit->setPlaceholderText(QStringLiteral("{\n  \"micGain\": 0\n}"));
+    audioLayout->addWidget(m_audioMatrixEdit, 1);
+
+    m_audioStatusLabel = new QLabel(audioTab);
+    m_audioStatusLabel->setWordWrap(true);
+    audioLayout->addWidget(m_audioStatusLabel);
+    tabs->addTab(audioTab, L("Hdx.TabAudio"));
+
+    rightLayout->addWidget(tabs, 1);
 
     splitter->addWidget(leftBox);
     splitter->addWidget(rightWidget);
@@ -161,12 +219,22 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     root->addWidget(splitter, 1);
 
     auto *bottom = new QHBoxLayout();
+    auto *helpBtn = new QPushButton(L("Hdx.HelpBtn"), this);
+    helpBtn->setToolTip(L("Hdx.HelpTip"));
+    bottom->addWidget(helpBtn);
     bottom->addStretch();
-    auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), this);
+    auto *closeBtn = new QPushButton(L("Hdx.Close"), this);
     bottom->addWidget(closeBtn);
     root->addLayout(bottom);
 
     refreshObsSourcesCombos();
+
+    connect(helpBtn, &QPushButton::clicked, this, [this]() {
+        QMessageBox::information(this, L("Hdx.Title"), L("Hdx.HelpText"));
+    });
+    connect(audioReadBtn, &QPushButton::clicked, this, &HdxOutputDialog::onReadAudioMatrix);
+    connect(audioPutBtn, &QPushButton::clicked, this, [this]() { onApplyAudioMatrix(false); });
+    connect(audioPatchBtn, &QPushButton::clicked, this, [this]() { onApplyAudioMatrix(true); });
 
     connect(scanBtn, &QPushButton::clicked, this, &HdxOutputDialog::onScanHdx);
     connect(addBtn, &QPushButton::clicked, this, &HdxOutputDialog::onAddManualHdx);
@@ -217,7 +285,7 @@ void HdxOutputDialog::refreshObsSourcesCombos()
     const QStringList sources = listObsScenesAndSources();
     auto fill = [&](QComboBox *cb) {
         cb->clear();
-        cb->addItem(QStringLiteral("(Programa de OBS)"), QString());
+        cb->addItem(L("Hdx.ObsProgram"), QString());
         for (const QString &n : sources) {
             cb->addItem(n, n);
         }
@@ -314,8 +382,8 @@ void HdxOutputDialog::refreshButtons()
     m_dvi2Btn->setEnabled(hasDev || !m_dvi2Url->text().trimmed().isEmpty());
     const bool r1 = hasDev && HdxOutputManager::instance().isRunning(m_currentDeviceId, HdxOutputChannel::Dvi1);
     const bool r2 = hasDev && HdxOutputManager::instance().isRunning(m_currentDeviceId, HdxOutputChannel::Dvi2);
-    m_dvi1Btn->setText(r1 ? QStringLiteral("Detener DVI 1") : QStringLiteral("Iniciar DVI 1 (SRT)"));
-    m_dvi2Btn->setText(r2 ? QStringLiteral("Detener DVI 2") : QStringLiteral("Iniciar DVI 2 (SRT)"));
+    m_dvi1Btn->setText(r1 ? L("Hdx.StopDvi1") : L("Hdx.StartDvi1"));
+    m_dvi2Btn->setText(r2 ? L("Hdx.StopDvi2") : L("Hdx.StartDvi2"));
 }
 
 void HdxOutputDialog::onScanHdx()
@@ -434,6 +502,41 @@ void HdxOutputDialog::onToggleDvi2()
         }
     }
     reloadDeviceList(m_currentDeviceId);
+}
+
+void HdxOutputDialog::onReadAudioMatrix()
+{
+    saveCurrentForm();
+    const QJsonObject res = HdxClient::getAudioMatrix(m_hdxUrl->text(), m_secret->text(), 5000);
+    if (!res.value(QStringLiteral("ok")).toBool(false)) {
+        m_audioStatusLabel->setText(QStringLiteral("Error: %1").arg(res.value(QStringLiteral("error")).toString()));
+        return;
+    }
+    const QJsonObject mat = res.value(QStringLiteral("matrix")).toObject();
+    m_audioMatrixEdit->setPlainText(QString::fromUtf8(QJsonDocument(mat).toJson(QJsonDocument::Indented)));
+    m_audioStatusLabel->setText(QStringLiteral("OK (/api/v1/audio/matrix)"));
+}
+
+void HdxOutputDialog::onApplyAudioMatrix(bool usePatch)
+{
+    saveCurrentForm();
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(m_audioMatrixEdit->toPlainText().toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        m_audioStatusLabel->setText(QStringLiteral("JSON error: %1").arg(pe.errorString()));
+        return;
+    }
+    const QJsonObject res = HdxClient::setAudioMatrix(m_hdxUrl->text(), m_secret->text(), doc.object(), usePatch, 5000);
+    if (!res.value(QStringLiteral("ok")).toBool(false)) {
+        m_audioStatusLabel->setText(QStringLiteral("Error: %1").arg(res.value(QStringLiteral("error")).toString()));
+        return;
+    }
+    const QJsonObject mat = res.value(QStringLiteral("matrix")).toObject();
+    if (!mat.isEmpty()) {
+        m_audioMatrixEdit->setPlainText(QString::fromUtf8(QJsonDocument(mat).toJson(QJsonDocument::Indented)));
+    }
+    m_audioStatusLabel->setText(usePatch ? QStringLiteral("OK (PATCH /api/v1/audio)")
+                                         : QStringLiteral("OK (PUT /api/v1/audio/matrix)"));
 }
 
 } // namespace netdev

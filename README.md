@@ -22,7 +22,59 @@
 | 🎯 **Calibrated Reference Camera** | Aim one or more PTZ cameras by clicking or dragging on a wide-angle reference camera (or a Kandao 360° panorama), with a calibration wizard and *Don't move camera on Program* protection. |
 | 👤 **ONNX Face Tracking & Follow the Speaker** | Local ONNX Runtime face detection & tracking (`closeup`, `medium`, `group` framing) plus speaker following that combines Kandao audio DOA (`0–360°`) with detected faces. |
 | 🌐 **Kandao Meeting Pro 360° & Omni Mode** | Native mDNS discovery (`_kandao._tcp`) for [`phoenixhdx/kandao-multistreamer`](https://github.com/phoenixhdx/kandao-multistreamer), live dual-fisheye dewarp/stitch source, audio DOA zones, full hardware/config control, and 1-click **Omni Mode** (hardware-stitched RTSP via `MeetingHost` OSC `:8080` for low-CPU OBS PCs). |
-| 🤖 **Built-in MCP Server + `obs-websocket` v5** | Exposes all 37 camera, PTZ, face-tracking, snapshot (multimodal JPEG vision), and Kandao commands over **Streamable HTTP MCP** at `http://127.0.0.1:4456/mcp` and as `obs-websocket` vendor `"obs-network-device"` — without conflicting with generic OBS MCP servers. |
+| 📺 **Multi-PhoenixHDX Provisioning, SRT Outputs & Audio Matrix** | Discovers PhoenixHDX appliances via mDNS (`_hdx._tcp` / `_hdxtp._tcp`), deduplicates them with their EagleEye ONVIF camera by IP, provisions **EagleEye + DVI-In Capture + Microphones (OBS Audio Mixer)** in 1 click, streams independent **DVI 1 (1080p + AAC)** and **DVI 2 (720p Baseline 1-ref)** SRT outputs simultaneously, edits `/api/v1/audio/matrix`, and removes all provisioned sources cleanly on delete. |
+| 🤖 **Built-in MCP Server + `obs-websocket` v5** | Exposes all **47** camera, PTZ, face-tracking, snapshot (multimodal JPEG vision), Kandao, and PhoenixHDX commands over **Streamable HTTP MCP** at `http://127.0.0.1:4456/mcp` and as `obs-websocket` vendor `"obs-network-device"` — with ready-to-copy client presets in the UI. |
+
+---
+
+## Production Workflow (5 Steps)
+
+<p align="center">
+  <img src="workflow.svg" alt="obs-network-device 5-Step Production Workflow" width="900">
+</p>
+
+Every window in `obs-network-device` is localized (**English**, **Español**, **Português**), includes contextual tooltips and a **? Help** button, and is reachable directly from the **PTZ Dock quick bar** (`Explorer` · `PhoenixHDX` · `RefCam` · `MCP` · `? Workflow`):
+
+```mermaid
+flowchart LR
+  subgraph LAN["Local Network / ZeroTier"]
+    ONVIF["ONVIF PTZ Cameras"]
+    KANDAO["Kandao 360°<br/>(Local or Omni)"]
+    HDX["PhoenixHDX Units<br/>(EagleEye + DVI-In + Mics)"]
+  end
+
+  subgraph OBS["OBS Studio + obs-network-device"]
+    EXP["1. Explorer / PhoenixHDX<br/>(1-click Provision)"]
+    MIX["OBS Scenes &amp;<br/>Audio Mixer"]
+    PTZ["2. PTZ Dock<br/>(Unified Command Bar)"]
+    REF["3. Reference Dock<br/>(Click-to-Aim + ONNX)"]
+    OUT["4. PhoenixHDX Manager<br/>(SRT DVI 1/2 + Audio Matrix)"]
+    MCP["5. MCP Server :4456<br/>(47 Tools)"]
+  end
+
+  AI["Claude Code · Antigravity CLI · OpenCode"]
+
+  ONVIF --> EXP
+  KANDAO --> PTZ
+  HDX --> EXP
+  EXP --> MIX
+  PTZ --> ONVIF
+  REF --> PTZ
+  MIX --> OUT
+  OUT -->|"SRT DVI 1 (1080p+AAC)<br/>SRT DVI 2 (720p Baseline)"| HDX
+  AI <-->|"Streamable HTTP MCP"| MCP
+  MCP <--> PTZ
+  MCP <--> REF
+  MCP <--> OUT
+```
+
+| Step | Window (Quick Bar Button) | What you do |
+|---|---|---|
+| **1** | **Explorer** / **PhoenixHDX** | Click **Scan network**. Add ONVIF cameras directly, or select a **PhoenixHDX** and click **Provision all in OBS** to add EagleEye + DVI-In + HDX Microphones (OBS Mixer) + SRT URLs in one step. |
+| **2** | **PTZ Dock** | Operate PTZ cameras (virtual/USB joystick, visual presets, panorama sweep) and Kandao 360° (local stitch or low-CPU Omni Mode). |
+| **3** | **RefCam** | Calibrate a fixed wide camera or Kandao 360° once, then click/drag to aim PTZs, press-and-hold for ONNX Face Tracking, or enable *Follow the Speaker*. |
+| **4** | **PhoenixHDX** | Send OBS Program or any dedicated scene/source to **DVI 1** and **DVI 2** across multiple PhoenixHDX units, and tune hardware microphone gains/routes in the **Hardware Audio Matrix** tab. |
+| **5** | **MCP** | Pick your AI client preset (**Claude Code**, **Antigravity CLI**, **OpenCode**) and click **Copy** to orchestrate all 47 tools. |
 
 ---
 
@@ -109,6 +161,7 @@ Add to `opencode.json` (project root) or `~/.config/opencode/opencode.json`:
 | **Reference Camera & Face Tracking** | `refcam_get_status`, `refcam_aim_point`, `refcam_aim_box`, `face_track_start`, `face_track_stop`, `face_track_set_framing`, `face_track_follow_speaker`, `face_track_status` |
 | **Kandao 360° & MultiStreamer** | `kandao_list_devices`, `kandao_get_status`, `kandao_set_assist_mode`, `kandao_app_status`, `kandao_get_controls`, `kandao_set_controls`, `kandao_invoke_hidl`, `kandao_set_config`, `kandao_streaming`, `kandao_clock`, `kandao_events`, `kandao_events_subscribe`, `kandao_presets`, `kandao_preset_save`, `kandao_preset_apply`, `kandao_preset_delete`, `kandao_logs`, `kandao_snapshot` |
 | **Kandao Omni Mode (OSC `:8080`)** | `kandao_omni_status`, `kandao_omni_start` (auto-creates/updates OBS RTSP source), `kandao_omni_stop`, `kandao_omni_cv` |
+| **PhoenixHDX Multi-HDX & Audio Matrix** | `hdx_list_devices`, `hdx_provision_obs`, `hdx_remove_device`, `hdx_output_status`, `hdx_output_start`, `hdx_output_stop`, `hdx_audio_matrix_get`, `hdx_audio_matrix_set` |
 
 ---
 
@@ -158,7 +211,18 @@ See also [docs/FACE-TRACKING.md](docs/FACE-TRACKING.md) and [docs/REFERENCE-CAME
 | 🎯 **Cámara de referencia calibrada** | Apuntá una o más cámaras PTZ haciendo clic o arrastrando sobre una cámara fija gran angular (o la panorámica Kandao 360°), con asistente de calibración y protección *No mover cámara al aire*. |
 | 👤 **Seguimiento facial ONNX y *Follow the Speaker*** | Detección y seguimiento facial local con ONNX Runtime (encuadres `closeup`, `medium`, `group`) + seguimiento del orador combinando DOA de voz de la Kandao (`0–360°`) con rostros detectados. |
 | 🌐 **Kandao Meeting Pro 360° y Modo Omni** | Descubrimiento automático mDNS (`_kandao._tcp`) de [`phoenixhdx/kandao-multistreamer`](https://github.com/phoenixhdx/kandao-multistreamer), fuente 360° dual-fisheye en vivo, zonas de audio DOA, control completo de hardware/configuración y **Modo Omni** en un clic (RTSP 360° cosido por hardware MediaTek vía `MeetingHost` OSC `:8080`, ideal para PCs OBS con poca CPU). |
-| 🤖 **Servidor MCP integrado + `obs-websocket` v5** | Expone los 37 comandos de cámaras, PTZ, face tracking, capturas JPEG multimodales y Kandao por **MCP Streamable HTTP** en `http://127.0.0.1:4456/mcp` y como vendor `"obs-network-device"` en `obs-websocket`, sin pisarse con servidores MCP genéricos de OBS. |
+| 📺 **Multi-PhoenixHDX, Aprovisionamiento y Matriz de Audio** | Descubre equipos PhoenixHDX por mDNS (`_hdx._tcp` / `_hdxtp._tcp`), los unifica por IP con su cámara EagleEye ONVIF, aprovisiona **EagleEye + Capturadora DVI-In + Micrófonos (Mezclador OBS)** en 1 clic, envía salidas SRT **DVI 1 (1080p+AAC)** y **DVI 2 (720p Baseline 1-ref)** en simultáneo, edita `/api/v1/audio/matrix` y limpia todas sus fuentes al quitar el equipo. |
+| 🤖 **Servidor MCP integrado + `obs-websocket` v5** | Expone las **47** herramientas de cámaras, PTZ, face tracking, capturas JPEG multimodales, Kandao y PhoenixHDX por **MCP Streamable HTTP** en `http://127.0.0.1:4456/mcp` y como vendor `"obs-network-device"` en `obs-websocket`, con snippets listos para copiar en la UI. |
+
+## Flujo de trabajo recomendado (5 pasos)
+
+Desde la **barra rápida del Dock PTZ** (`Explorar` · `PhoenixHDX` · `RefCam` · `MCP` · `? Flujo`) accedés a todas las ventanas sin navegar menús, con tooltips y ayuda integrada en Español, Inglés y Portugués:
+
+1. **Descubrir y Aprovisionar (`Explorar` / `PhoenixHDX`):** Escaneá la red (ONVIF + mDNS). En un PhoenixHDX tocá **Aprovisionar todo en OBS** para sumar EagleEye + DVI-In + Micrófonos en el mezclador + URLs SRT en 1 clic.
+2. **Control PTZ y Kandao 360° (`Dock PTZ`):** Operá las PTZ con joystick virtual/USB, presets visuales, panorámica o Kandao 360° (cosido local o Modo Omni hardware).
+3. **Cámara de Referencia e IA (`RefCam`):** Calibrá una sola vez una cámara fija o Kandao 360° para apuntar con clic/arrastre, activar Face Tracking ONNX o *Seguir a quien habla*.
+4. **Salidas Multi-HDX y Matriz de Audio (`PhoenixHDX`):** Enviá Program o escenas dedicadas a **DVI 1** y **DVI 2** en varios HDX y ajustá ganancias/ruteos desde la pestaña **Matriz de Audio Hardware**.
+5. **Automatización IA (`MCP`):** Elegí tu cliente (**Claude Code**, **Antigravity CLI**, **OpenCode**) y copiá la configuración con 1 clic para usar las 47 herramientas.
 
 ## Configuración del servidor MCP integrado
 
@@ -222,4 +286,9 @@ claude mcp add --transport http obs-network-device http://127.0.0.1:4456/mcp
 | 🕹️ **Console PTZ unificado e Panorâmica** | Clique para centralizar e arraste para dar zoom em panorâmicas, presets visuais com miniatura, joystick 2D na tela e suporte a gamepad USB. |
 | 🎯 **Câmera de referência e Face Tracking** | Mire câmeras PTZ a partir de uma câmera grande-angular (ou Kandao 360°), com assistente de calibração, rastreamento facial local ONNX e *Follow the Speaker* via DOA de voz. |
 | 🌐 **Kandao 360° e Modo Omni** | Descoberta mDNS (`_kandao._tcp`) do [`kandao-multistreamer`](https://github.com/phoenixhdx/kandao-multistreamer), fonte 360° dual-fisheye e **Modo Omni** (RTSP 360° por hardware via `MeetingHost` OSC `:8080` para PCs com pouca CPU). |
-| 🤖 **Servidor MCP embutido (`127.0.0.1:4456/mcp`)** | Compatível com **Claude Code**, **Claude Desktop**, **Antigravity CLI** e **OpenCode** (veja os blocos de configuração JSON acima) além do vendor `"obs-network-device"` no `obs-websocket` v5. |
+| 📺 **Multi-PhoenixHDX e Matriz de Áudio** | Provisionamento em 1 clique (**EagleEye + DVI-In + Microfones no Mixer do OBS**), saídas SRT simultâneas **DVI 1 (1080p+AAC)** e **DVI 2 (720p Baseline)** e controle da matriz de áudio hardware (`/api/v1/audio/matrix`). |
+| 🤖 **Servidor MCP embutido (`127.0.0.1:4456/mcp`)** | **47 ferramentas** compatíveis com **Claude Code**, **Claude Desktop**, **Antigravity CLI** e **OpenCode** (com snippets prontos para copiar na UI) além do vendor `"obs-network-device"` no `obs-websocket` v5. |
+
+## Fluxo de trabalho em 5 passos
+
+A partir da **barra rápida do Dock PTZ** (`Explorar` · `PhoenixHDX` · `RefCam` · `MCP` · `? Fluxo`) você acessa todas as janelas traduzidas (**EN / ES / PT-BR**) com tooltips e ajuda integrada: **1)** Descobrir e provisionar ONVIF/PhoenixHDX → **2)** Controlar PTZ e Kandao 360° → **3)** Calibrar RefCam e Face Tracking ONNX → **4)** Gerenciar saídas SRT DVI 1/2 e Matriz de Áudio → **5)** Orquestrar via MCP.

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" width="960" height="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f46036"/>
+      <stop offset="50%" stop-color="#ffb627"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b949e"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="320" rx="14" fill="url(#bg)" stroke="#30363d" stroke-width="1.5"/>
+  <rect x="0" y="0" width="960" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- Header -->
+  <text x="28" y="36" fill="#f0f6fc" font-size="17" font-weight="700">obs-network-device · 5-Step Production Workflow</text>
+  <text x="28" y="55" fill="#8b949e" font-size="12">All windows unified from the PTZ Dock quick bar:  [ Explorer ]  [ PhoenixHDX ]  [ RefCam ]  [ MCP ]  [ ? Workflow ]</text>
+
+  <!-- Step 1 -->
+  <g transform="translate(24, 78)">
+    <rect width="166" height="176" rx="10" fill="#161b22" stroke="#f46036" stroke-width="1.5"/>
+    <circle cx="24" cy="24" r="12" fill="#f46036"/>
+    <text x="24" y="28" fill="#0d1117" font-size="12" font-weight="800" text-anchor="middle">1</text>
+    <text x="44" y="28" fill="#f0f6fc" font-size="13" font-weight="700">Discover</text>
+    <text x="14" y="54" fill="#c9d1d9" font-size="11">WS-Discovery + mDNS</text>
+    <text x="14" y="74" fill="#8b949e" font-size="10.5">• ONVIF Cameras</text>
+    <text x="14" y="91" fill="#8b949e" font-size="10.5">• Kandao 360°</text>
+    <text x="14" y="108" fill="#ffb627" font-size="10.5">• PhoenixHDX (1-click):</text>
+    <text x="20" y="124" fill="#8b949e" font-size="10">EagleEye + DVI-In</text>
+    <text x="20" y="139" fill="#8b949e" font-size="10">+ Mics in OBS Mixer</text>
+    <rect x="12" y="150" width="142" height="18" rx="4" fill="#21262d"/>
+    <text x="83" y="162" fill="#f46036" font-size="9.5" font-weight="600" text-anchor="middle">Explorer / PhoenixHDX</text>
+  </g>
+
+  <line x1="194" y1="166" x2="210" y2="166" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Step 2 -->
+  <g transform="translate(212, 78)">
+    <rect width="166" height="176" rx="10" fill="#161b22" stroke="#ffb627" stroke-width="1.5"/>
+    <circle cx="24" cy="24" r="12" fill="#ffb627"/>
+    <text x="24" y="28" fill="#0d1117" font-size="12" font-weight="800" text-anchor="middle">2</text>
+    <text x="44" y="28" fill="#f0f6fc" font-size="13" font-weight="700">PTZ &amp; 360°</text>
+    <text x="14" y="54" fill="#c9d1d9" font-size="11">Unified PTZ Console</text>
+    <text x="14" y="74" fill="#8b949e" font-size="10.5">• Virtual &amp; USB Joystick</text>
+    <text x="14" y="91" fill="#8b949e" font-size="10.5">• Visual Presets</text>
+    <text x="14" y="108" fill="#8b949e" font-size="10.5">• Panorama Sweep</text>
+    <text x="14" y="125" fill="#8b949e" font-size="10.5">• Kandao Local / Omni</text>
+    <text x="20" y="140" fill="#8b949e" font-size="10">(low-CPU HW stitch)</text>
+    <rect x="12" y="150" width="142" height="18" rx="4" fill="#21262d"/>
+    <text x="83" y="162" fill="#ffb627" font-size="9.5" font-weight="600" text-anchor="middle">PTZ Dock</text>
+  </g>
+
+  <line x1="382" y1="166" x2="398" y2="166" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Step 3 -->
+  <g transform="translate(400, 78)">
+    <rect width="166" height="176" rx="10" fill="#161b22" stroke="#38bdf8" stroke-width="1.5"/>
+    <circle cx="24" cy="24" r="12" fill="#38bdf8"/>
+    <text x="24" y="28" fill="#0d1117" font-size="12" font-weight="800" text-anchor="middle">3</text>
+    <text x="44" y="28" fill="#f0f6fc" font-size="13" font-weight="700">RefCam &amp; AI</text>
+    <text x="14" y="54" fill="#c9d1d9" font-size="11">Calibrate Once</text>
+    <text x="14" y="74" fill="#8b949e" font-size="10.5">• Click / Drag to Aim</text>
+    <text x="14" y="91" fill="#8b949e" font-size="10.5">• ONNX Face Tracking</text>
+    <text x="14" y="108" fill="#8b949e" font-size="10.5">• Follow the Speaker</text>
+    <text x="14" y="125" fill="#8b949e" font-size="10.5">• Protect Program Cam</text>
+    <text x="20" y="140" fill="#8b949e" font-size="10">(auto-switches PTZ)</text>
+    <rect x="12" y="150" width="142" height="18" rx="4" fill="#21262d"/>
+    <text x="83" y="162" fill="#38bdf8" font-size="9.5" font-weight="600" text-anchor="middle">Reference Camera Dock</text>
+  </g>
+
+  <line x1="570" y1="166" x2="586" y2="166" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Step 4 -->
+  <g transform="translate(588, 78)">
+    <rect width="166" height="176" rx="10" fill="#161b22" stroke="#2ea44f" stroke-width="1.5"/>
+    <circle cx="24" cy="24" r="12" fill="#2ea44f"/>
+    <text x="24" y="28" fill="#0d1117" font-size="12" font-weight="800" text-anchor="middle">4</text>
+    <text x="44" y="28" fill="#f0f6fc" font-size="13" font-weight="700">HDX Out/Audio</text>
+    <text x="14" y="54" fill="#c9d1d9" font-size="11">Multi-HDX SRT + DSP</text>
+    <text x="14" y="74" fill="#8b949e" font-size="10.5">• DVI 1: 1080p + AAC</text>
+    <text x="14" y="91" fill="#8b949e" font-size="10.5">• DVI 2: 720p Baseline</text>
+    <text x="14" y="108" fill="#8b949e" font-size="10.5">• Program or Any Scene</text>
+    <text x="14" y="125" fill="#8b949e" font-size="10.5">• HW Audio Matrix</text>
+    <text x="20" y="140" fill="#8b949e" font-size="10">(/api/v1/audio/matrix)</text>
+    <rect x="12" y="150" width="142" height="18" rx="4" fill="#21262d"/>
+    <text x="83" y="162" fill="#2ea44f" font-size="9.5" font-weight="600" text-anchor="middle">PhoenixHDX Manager</text>
+  </g>
+
+  <line x1="758" y1="166" x2="774" y2="166" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Step 5 -->
+  <g transform="translate(776, 78)">
+    <rect width="160" height="176" rx="10" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
+    <circle cx="24" cy="24" r="12" fill="#a371f7"/>
+    <text x="24" y="28" fill="#0d1117" font-size="12" font-weight="800" text-anchor="middle">5</text>
+    <text x="44" y="28" fill="#f0f6fc" font-size="13" font-weight="700">AI / MCP</text>
+    <text x="14" y="54" fill="#c9d1d9" font-size="11">47 Built-in Tools</text>
+    <text x="14" y="74" fill="#8b949e" font-size="10.5">• Claude Code / Desktop</text>
+    <text x="14" y="91" fill="#8b949e" font-size="10.5">• Antigravity CLI</text>
+    <text x="14" y="108" fill="#8b949e" font-size="10.5">• OpenCode</text>
+    <text x="14" y="125" fill="#8b949e" font-size="10.5">• obs-websocket v5</text>
+    <text x="20" y="140" fill="#8b949e" font-size="10">127.0.0.1:4456/mcp</text>
+    <rect x="12" y="150" width="136" height="18" rx="4" fill="#21262d"/>
+    <text x="80" y="162" fill="#a371f7" font-size="9.5" font-weight="600" text-anchor="middle">MCP Server Dialog</text>
+  </g>
+
+  <!-- Footer strip -->
+  <rect x="24" y="272" width="912" height="30" rx="6" fill="#0d1117" stroke="#21262d"/>
+  <text x="480" y="291" fill="#8b949e" font-size="11" text-anchor="middle">Multilingual OBS UI (English · Español · Português)  ·  Tooltips &amp; Built-in Help on Every Dialog  ·  Clean Auto-Removal from OBS Mixer &amp; Scenes</text>
+</svg>

@@ -6,8 +6,11 @@
 #include "core/kandao-panorama-hub.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "core/obs-websocket-bridge.hpp"
+#include "ui/hdx-output-dialog.hpp"
+#include "ui/mcp-settings-dialog.hpp"
 #include "ui/panorama-scan-dialog.hpp"
 #include "ui/panorama-view-widget.hpp"
+#include "ui/refcam-text.hpp"
 #include "ui/virtual-joystick-widget.hpp"
 
 #include <QCheckBox>
@@ -26,6 +29,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
@@ -38,6 +42,9 @@
 
 #include <algorithm>
 #include <cmath>
+
+extern void showNetworkDeviceReferenceDock();
+extern void openNetworkDeviceExplorer();
 
 namespace netdev {
 
@@ -166,6 +173,41 @@ void PtzDockWidget::setupUi()
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(8, 8, 8, 8);
     root->setSpacing(6);
+
+    // Barra rápida de flujo de trabajo unificado (acceso directo a todas las ventanas)
+    auto *wfRow = new QHBoxLayout();
+    wfRow->setSpacing(4);
+    auto *wfExplorerBtn = new QPushButton(L("Workflow.BarExplorer"), this);
+    wfExplorerBtn->setToolTip(L("Workflow.BarExplorerTip"));
+    auto *wfHdxBtn = new QPushButton(L("Workflow.BarHdx"), this);
+    wfHdxBtn->setToolTip(L("Workflow.BarHdxTip"));
+    auto *wfRefBtn = new QPushButton(L("Workflow.BarRefCam"), this);
+    wfRefBtn->setToolTip(L("Workflow.BarRefCamTip"));
+    auto *wfMcpBtn = new QPushButton(L("Workflow.BarMcp"), this);
+    wfMcpBtn->setToolTip(L("Workflow.BarMcpTip"));
+    auto *wfHelpBtn = new QPushButton(L("Workflow.BarHelp"), this);
+    wfHelpBtn->setToolTip(L("Workflow.BarHelpTip"));
+    wfRow->addWidget(wfExplorerBtn);
+    wfRow->addWidget(wfHdxBtn);
+    wfRow->addWidget(wfRefBtn);
+    wfRow->addWidget(wfMcpBtn);
+    wfRow->addStretch();
+    wfRow->addWidget(wfHelpBtn);
+    root->addLayout(wfRow);
+
+    connect(wfExplorerBtn, &QPushButton::clicked, this, []() { openNetworkDeviceExplorer(); });
+    connect(wfHdxBtn, &QPushButton::clicked, this, [this]() {
+        HdxOutputDialog dlg(this);
+        dlg.exec();
+    });
+    connect(wfRefBtn, &QPushButton::clicked, this, []() { showNetworkDeviceReferenceDock(); });
+    connect(wfMcpBtn, &QPushButton::clicked, this, [this]() {
+        McpSettingsDialog dlg(this);
+        dlg.exec();
+    });
+    connect(wfHelpBtn, &QPushButton::clicked, this, [this]() {
+        QMessageBox::information(this, L("Workflow.HelpTitle"), L("Workflow.HelpBody"));
+    });
 
     // Barra superior unificada de operacion
     auto *camRow = new QHBoxLayout();

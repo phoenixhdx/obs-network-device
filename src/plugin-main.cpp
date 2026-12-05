@@ -410,6 +410,11 @@ void showNetworkDeviceReferenceDock()
     }
 }
 
+void openNetworkDeviceExplorer()
+{
+    openExplorerAndCreateSource();
+}
+
 void showNetworkDevicePtzDock(const QString &sourceUuid)
 {
     if (g_frontendExited || !qApp) {
@@ -534,7 +539,7 @@ bool obs_module_load(void)
     }
 
     auto *hdxOutToolsAction = static_cast<QAction *>(
-        obs_frontend_add_tools_menu_qaction("Salidas PhoenixHDX (DVI 1 / DVI 2)..."));
+        obs_frontend_add_tools_menu_qaction(obs_module_text("Hdx.ToolsMenu")));
     if (hdxOutToolsAction) {
         QObject::connect(hdxOutToolsAction, &QAction::triggered, hdxOutToolsAction, []() {
             netdev::HdxOutputDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));

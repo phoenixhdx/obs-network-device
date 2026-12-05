@@ -5,6 +5,7 @@
 #include "onvif/onvif-provider.hpp"
 #include "output/hdx-srt-sender.hpp"
 #include "ui/hdx-output-dialog.hpp"
+#include "ui/refcam-text.hpp"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -16,6 +17,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
@@ -36,7 +38,7 @@ namespace netdev {
 DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QWidget *parent)
     : QDialog(parent), m_provider(new OnvifProvider(this)), m_hdxBrowser(new MdnsBrowser(this))
 {
-    setWindowTitle(QStringLiteral("Explorador de dispositivos de red (ONVIF / PhoenixHDX)"));
+    setWindowTitle(L("Explorer.Title"));
     resize(960, 650);
     setMinimumSize(820, 560);
 
@@ -115,20 +117,22 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     auto *leftLayout = new QVBoxLayout(leftWidget);
     leftLayout->setContentsMargins(0, 0, 4, 0);
 
-    auto *scanGroup = new QGroupBox(QStringLiteral("Dispositivos en la red"), leftWidget);
+    auto *scanGroup = new QGroupBox(L("Explorer.GroupDevices"), leftWidget);
     auto *scanLayout = new QVBoxLayout(scanGroup);
 
     auto *topScanRow = new QHBoxLayout();
-    m_scanBtn = new QPushButton(QStringLiteral("Escanear red"), scanGroup);
+    m_scanBtn = new QPushButton(L("Explorer.ScanBtn"), scanGroup);
+    m_scanBtn->setToolTip(L("Explorer.ScanBtnTip"));
     m_protocolFilter = new QComboBox(scanGroup);
-    m_protocolFilter->addItem(QStringLiteral("Todos los protocolos"), QStringLiteral("all"));
-    m_protocolFilter->addItem(QStringLiteral("ONVIF"), QStringLiteral("onvif"));
-    m_protocolFilter->addItem(QStringLiteral("PhoenixHDX (Salidas DVI)"), QStringLiteral("phoenixhdx"));
+    m_protocolFilter->setToolTip(L("Explorer.FilterTip"));
+    m_protocolFilter->addItem(L("Explorer.FilterAll"), QStringLiteral("all"));
+    m_protocolFilter->addItem(L("Explorer.FilterOnvif"), QStringLiteral("onvif"));
+    m_protocolFilter->addItem(L("Explorer.FilterHdx"), QStringLiteral("phoenixhdx"));
     topScanRow->addWidget(m_scanBtn, 1);
     topScanRow->addWidget(m_protocolFilter);
     scanLayout->addLayout(topScanRow);
 
-    m_scanStatusLabel = new QLabel(QStringLiteral("Listo para escanear la red local."), scanGroup);
+    m_scanStatusLabel = new QLabel(L("Explorer.StatusReady"), scanGroup);
     scanLayout->addWidget(m_scanStatusLabel);
 
     m_scanProgress = new QProgressBar(scanGroup);
@@ -140,12 +144,13 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     auto *manualRow = new QHBoxLayout();
     m_manualHostEdit = new QLineEdit(scanGroup);
-    m_manualHostEdit->setPlaceholderText(QStringLiteral("IP manual (ej. 192.168.1.50)"));
+    m_manualHostEdit->setPlaceholderText(L("Explorer.ManualPlaceholder"));
     m_manualPortSpin = new QSpinBox(scanGroup);
     m_manualPortSpin->setRange(1, 65535);
     m_manualPortSpin->setValue(80);
     m_manualPortSpin->setPrefix(QStringLiteral(":"));
-    m_manualAddBtn = new QPushButton(QStringLiteral("Agregar"), scanGroup);
+    m_manualAddBtn = new QPushButton(L("Explorer.ManualAdd"), scanGroup);
+    m_manualAddBtn->setToolTip(L("Explorer.ManualAddTip"));
     manualRow->addWidget(m_manualHostEdit, 1);
     manualRow->addWidget(m_manualPortSpin);
     manualRow->addWidget(m_manualAddBtn);
@@ -154,7 +159,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     m_deviceTree = new QTreeWidget(scanGroup);
     m_deviceTree->setColumnCount(4);
     m_deviceTree->setHeaderLabels(
-        {QStringLiteral("Dispositivo"), QStringLiteral("IP"), QStringLiteral("Tipo"), QStringLiteral("Estado")});
+        {L("Explorer.ColDevice"), L("Explorer.ColIp"), L("Explorer.ColType"), L("Explorer.ColStatus")});
     m_deviceTree->setRootIsDecorated(false);
     m_deviceTree->setAlternatingRowColors(true);
     m_deviceTree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -171,14 +176,14 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     auto *rightLayout = new QVBoxLayout(rightWidget);
     rightLayout->setContentsMargins(4, 0, 0, 0);
 
-    auto *infoGroup = new QGroupBox(QStringLiteral("Dispositivo seleccionado"), rightWidget);
+    auto *infoGroup = new QGroupBox(L("Explorer.GroupSelected"), rightWidget);
     auto *infoLayout = new QVBoxLayout(infoGroup);
-    m_deviceTitleLabel = new QLabel(QStringLiteral("Ningun dispositivo seleccionado"), infoGroup);
+    m_deviceTitleLabel = new QLabel(L("Explorer.NoneSelected"), infoGroup);
     QFont titleFont = m_deviceTitleLabel->font();
     titleFont.setBold(true);
     titleFont.setPointSize(titleFont.pointSize() + 1);
     m_deviceTitleLabel->setFont(titleFont);
-    m_deviceMetaLabel = new QLabel(QStringLiteral("Selecciona una camara de la lista o agrega una IP manual."), infoGroup);
+    m_deviceMetaLabel = new QLabel(L("Explorer.SelectHint"), infoGroup);
     m_deviceMetaLabel->setWordWrap(true);
     m_serviceUrlLabel = new QLabel(infoGroup);
     m_serviceUrlLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -187,24 +192,25 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     infoLayout->addWidget(m_serviceUrlLabel);
     rightLayout->addWidget(infoGroup);
 
-    auto *authGroup = new QGroupBox(QStringLiteral("Autenticacion y escaneo del dispositivo"), rightWidget);
+    auto *authGroup = new QGroupBox(L("Explorer.GroupAuth"), rightWidget);
     auto *authLayout = new QVBoxLayout(authGroup);
     auto *credRow = new QHBoxLayout();
     m_userEdit = new QLineEdit(authGroup);
-    m_userEdit->setPlaceholderText(QStringLiteral("Usuario (ej. admin)"));
+    m_userEdit->setPlaceholderText(QStringLiteral("admin"));
     m_userEdit->setText(initialConfig.username);
     m_passEdit = new QLineEdit(authGroup);
-    m_passEdit->setPlaceholderText(QStringLiteral("Contraseña"));
+    m_passEdit->setPlaceholderText(QStringLiteral("••••••••"));
     m_passEdit->setEchoMode(QLineEdit::Password);
     m_passEdit->setText(initialConfig.password);
-    m_showPassBtn = new QPushButton(QStringLiteral("Ver"), authGroup);
+    m_showPassBtn = new QPushButton(L("Explorer.Show"), authGroup);
     m_showPassBtn->setCheckable(true);
-    m_inspectBtn = new QPushButton(QStringLiteral("Conectar / Escanear dispositivo"), authGroup);
+    m_inspectBtn = new QPushButton(L("Explorer.InspectBtn"), authGroup);
+    m_inspectBtn->setToolTip(L("Explorer.InspectBtnTip"));
     m_inspectBtn->setEnabled(false);
 
-    credRow->addWidget(new QLabel(QStringLiteral("Usuario:"), authGroup));
+    credRow->addWidget(new QLabel(L("Explorer.User"), authGroup));
     credRow->addWidget(m_userEdit, 1);
-    credRow->addWidget(new QLabel(QStringLiteral("Clave:"), authGroup));
+    credRow->addWidget(new QLabel(L("Explorer.Pass"), authGroup));
     credRow->addWidget(m_passEdit, 1);
     credRow->addWidget(m_showPassBtn);
     credRow->addWidget(m_inspectBtn);
@@ -216,7 +222,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     authLayout->addWidget(m_authBannerLabel);
     rightLayout->addWidget(authGroup);
 
-    auto *snapGroup = new QGroupBox(QStringLiteral("Vista previa (Screenshot)"), rightWidget);
+    auto *snapGroup = new QGroupBox(L("Explorer.GroupSnap"), rightWidget);
     auto *snapLayout = new QVBoxLayout(snapGroup);
     m_snapshotLabel = new QLabel(QStringLiteral("Sin captura disponible"), snapGroup);
     m_snapshotLabel->setFixedHeight(180);
@@ -290,14 +296,21 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     // Bottom buttons
     auto *btnRow = new QHBoxLayout();
-    m_addHdxOutBtn = new QPushButton(QStringLiteral("Agregar PhoenixHDX completo a OBS..."), this);
+    auto *helpBtn = new QPushButton(L("Explorer.HelpBtn"), this);
+    helpBtn->setToolTip(L("Explorer.HelpTip"));
+    connect(helpBtn, &QPushButton::clicked, this, [this]() {
+        QMessageBox::information(this, L("Explorer.Title"), L("Explorer.HelpText"));
+    });
+    btnRow->addWidget(helpBtn);
+    m_addHdxOutBtn = new QPushButton(L("Hdx.ProvisionBtn"), this);
+    m_addHdxOutBtn->setToolTip(L("Hdx.ProvisionTip"));
     m_addHdxOutBtn->setEnabled(false);
     btnRow->addWidget(m_addHdxOutBtn);
     btnRow->addStretch();
-    m_acceptBtn = new QPushButton(QStringLiteral("Usar esta camara"), this);
+    m_acceptBtn = new QPushButton(QStringLiteral("OK"), this);
     m_acceptBtn->setDefault(true);
     m_acceptBtn->setEnabled(false);
-    m_cancelBtn = new QPushButton(QStringLiteral("Cancelar"), this);
+    m_cancelBtn = new QPushButton(L("Hdx.Close"), this);
     btnRow->addWidget(m_acceptBtn);
     btnRow->addWidget(m_cancelBtn);
     rootLayout->addLayout(btnRow);

@@ -1,6 +1,7 @@
 #include "panorama-scan-dialog.hpp"
 
 #include "onvif/onvif-client.hpp"
+#include "ui/refcam-text.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -25,7 +26,7 @@ PanoramaScanDialog::PanoramaScanDialog(OnvifClient *client,
                                        QWidget *parent)
     : QDialog(parent)
 {
-    setWindowTitle(QStringLiteral("Capturar panoramica PTZ"));
+    setWindowTitle(L("PanoScan.Title"));
     setMinimumWidth(420);
     setupUi(cam, defaultInvertPan, defaultInvertTilt, defaultCaptureMode);
     fetchCameraLimits(client, cam);
@@ -39,27 +40,28 @@ void PanoramaScanDialog::setupUi(const PtzCameraEntry &cam,
     auto *root = new QVBoxLayout(this);
 
     const QString camTitle = cam.deviceName.isEmpty() ? cam.sourceName : cam.deviceName;
-    auto *header = new QLabel(QStringLiteral("<b>Camara:</b> %1").arg(camTitle), this);
+    auto *header = new QLabel(L("PanoScan.CameraLabel").arg(camTitle), this);
     root->addWidget(header);
 
     auto *limitsRow = new QHBoxLayout();
-    m_limitsLabel = new QLabel(QStringLiteral("Consultando rangos PTZ ONVIF..."), this);
+    m_limitsLabel = new QLabel(L("PanoScan.LimitsQuery"), this);
     m_limitsLabel->setWordWrap(true);
-    m_applyLimitsBtn = new QPushButton(QStringLiteral("Usar rango completo"), this);
+    m_applyLimitsBtn = new QPushButton(L("PanoScan.UseFullRange"), this);
+    m_applyLimitsBtn->setToolTip(L("PanoScan.UseFullRangeTip"));
     m_applyLimitsBtn->setEnabled(false);
     limitsRow->addWidget(m_limitsLabel, 1);
     limitsRow->addWidget(m_applyLimitsBtn);
     root->addLayout(limitsRow);
 
-    auto *gridGroup = new QGroupBox(QStringLiteral("Grilla de barrido"), this);
+    auto *gridGroup = new QGroupBox(L("PanoScan.GridGroup"), this);
     auto *gridForm = new QFormLayout(gridGroup);
 
     m_presetCombo = new QComboBox(gridGroup);
-    m_presetCombo->addItem(QStringLiteral("Rapida (3 x 2 = 6 tomas)"), QStringLiteral("3x2"));
-    m_presetCombo->addItem(QStringLiteral("Estandar (5 x 3 = 15 tomas)"), QStringLiteral("5x3"));
-    m_presetCombo->addItem(QStringLiteral("Amplia (7 x 3 = 21 tomas)"), QStringLiteral("7x3"));
-    m_presetCombo->addItem(QStringLiteral("Alta densidad (7 x 4 = 28 tomas)"), QStringLiteral("7x4"));
-    m_presetCombo->addItem(QStringLiteral("Personalizada"), QStringLiteral("custom"));
+    m_presetCombo->addItem(L("PanoScan.PresetQuick"), QStringLiteral("3x2"));
+    m_presetCombo->addItem(L("PanoScan.PresetStd"), QStringLiteral("5x3"));
+    m_presetCombo->addItem(L("PanoScan.PresetWide"), QStringLiteral("7x3"));
+    m_presetCombo->addItem(L("PanoScan.PresetDense"), QStringLiteral("7x4"));
+    m_presetCombo->addItem(L("PanoScan.PresetCustom"), QStringLiteral("custom"));
     m_presetCombo->setCurrentIndex(1);
 
     auto *dimsRow = new QHBoxLayout();
@@ -69,16 +71,16 @@ void PanoramaScanDialog::setupUi(const PtzCameraEntry &cam,
     m_rowsSpin = new QSpinBox(gridGroup);
     m_rowsSpin->setRange(1, 8);
     m_rowsSpin->setValue(3);
-    dimsRow->addWidget(new QLabel(QStringLiteral("Columnas:"), gridGroup));
+    dimsRow->addWidget(new QLabel(L("PanoScan.Cols"), gridGroup));
     dimsRow->addWidget(m_colsSpin);
-    dimsRow->addWidget(new QLabel(QStringLiteral("Filas:"), gridGroup));
+    dimsRow->addWidget(new QLabel(L("PanoScan.Rows"), gridGroup));
     dimsRow->addWidget(m_rowsSpin);
 
-    gridForm->addRow(QStringLiteral("Modo:"), m_presetCombo);
-    gridForm->addRow(QStringLiteral("Dimensiones:"), dimsRow);
+    gridForm->addRow(L("PanoScan.Mode"), m_presetCombo);
+    gridForm->addRow(L("PanoScan.Dims"), dimsRow);
     root->addWidget(gridGroup);
 
-    auto *rangeGroup = new QGroupBox(QStringLiteral("Recorrido y camara"), this);
+    auto *rangeGroup = new QGroupBox(L("PanoScan.RangeGroup"), this);
     auto *rangeForm = new QFormLayout(rangeGroup);
 
     auto makeCoordSpin = [&](double val, double minV, double maxV) {
@@ -94,14 +96,14 @@ void PanoramaScanDialog::setupUi(const PtzCameraEntry &cam,
     m_panMinSpin = makeCoordSpin(-0.85, -1.0, 1.0);
     m_panMaxSpin = makeCoordSpin(0.85, -1.0, 1.0);
     panRow->addWidget(m_panMinSpin);
-    panRow->addWidget(new QLabel(QStringLiteral("a"), rangeGroup));
+    panRow->addWidget(new QLabel(L("PanoScan.To"), rangeGroup));
     panRow->addWidget(m_panMaxSpin);
 
     auto *tiltRow = new QHBoxLayout();
     m_tiltMinSpin = makeCoordSpin(-0.85, -1.0, 1.0);
     m_tiltMaxSpin = makeCoordSpin(0.85, -1.0, 1.0);
     tiltRow->addWidget(m_tiltMinSpin);
-    tiltRow->addWidget(new QLabel(QStringLiteral("a"), rangeGroup));
+    tiltRow->addWidget(new QLabel(L("PanoScan.To"), rangeGroup));
     tiltRow->addWidget(m_tiltMaxSpin);
 
     m_scanZoomSpin = makeCoordSpin(0.0, 0.0, 1.0);
@@ -110,14 +112,11 @@ void PanoramaScanDialog::setupUi(const PtzCameraEntry &cam,
     m_settleDelaySpin->setSingleStep(100);
     m_settleDelaySpin->setSuffix(QStringLiteral(" ms"));
     m_settleDelaySpin->setValue(900);
+    m_settleDelaySpin->setToolTip(L("PanoScan.SettleTip"));
 
     m_captureModeCombo = new QComboBox(rangeGroup);
-    m_captureModeCombo->addItem(
-        QStringLiteral("Auto (Snapshot ONVIF -> fallback frame OBS)"),
-        static_cast<int>(FrameCaptureMode::AutoOnvifThenObs));
-    m_captureModeCombo->addItem(
-        QStringLiteral("Solo ONVIF Snapshot HTTP"),
-        static_cast<int>(FrameCaptureMode::OnvifSnapshotOnly));
+    m_captureModeCombo->addItem(L("PanoScan.AutoCapture"), static_cast<int>(FrameCaptureMode::AutoOnvifThenObs));
+    m_captureModeCombo->addItem(L("PanoScan.OnvifOnly"), static_cast<int>(FrameCaptureMode::OnvifSnapshotOnly));
     m_captureModeCombo->addItem(
         QStringLiteral("Solo frame de fuente OBS"),
         static_cast<int>(FrameCaptureMode::ObsSourceOnly));

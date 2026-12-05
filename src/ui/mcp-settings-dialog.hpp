@@ -3,13 +3,15 @@
 #include <QDialog>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
-class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
 class QSpinBox;
 
 namespace netdev {
 
-// Tools > "obs-network-device: MCP server": enable it, its port, and how to add it to Claude Code.
+// Tools > "obs-network-device: MCP server": enable it, its port, and ready-to-copy client configs.
 class McpSettingsDialog : public QDialog {
     Q_OBJECT
 public:
@@ -17,12 +19,15 @@ public:
 
 private:
     void refresh();
+    void updateSnippet();
     void onApply();
 
-    QCheckBox *m_enabled;
-    QSpinBox *m_port;
-    QLabel *m_status;
-    QLineEdit *m_command;
+    QCheckBox *m_enabled = nullptr;
+    QSpinBox *m_port = nullptr;
+    QLabel *m_status = nullptr;
+    QComboBox *m_clientCombo = nullptr;
+    QPlainTextEdit *m_snippet = nullptr;
+    QPushButton *m_copyBtn = nullptr;
 };
 
 } // namespace netdev

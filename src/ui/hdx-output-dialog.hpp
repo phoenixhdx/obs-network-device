@@ -8,6 +8,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 
@@ -32,6 +33,8 @@ private:
     void onSetDvi2Secondary();
     void onToggleDvi1();
     void onToggleDvi2();
+    void onReadAudioMatrix();
+    void onApplyAudioMatrix(bool usePatch);
 
     QString m_currentDeviceId;
     bool m_loadingForm = false;
@@ -55,6 +58,9 @@ private:
 
     QSpinBox *m_latencyMs = nullptr;
     QCheckBox *m_enableAudio = nullptr;
+
+    QPlainTextEdit *m_audioMatrixEdit = nullptr;
+    QLabel *m_audioStatusLabel = nullptr;
 };
 
 } // namespace netdev
