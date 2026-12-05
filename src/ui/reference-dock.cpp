@@ -204,6 +204,7 @@ void ReferenceDockWidget::onReferenceChanged()
         m_showing.set(m_refUuid);
     }
     rebuildPtzs();
+    m_speaker = facetrack::SpeakerSelector(); // seats and DOA offset belong to the previous image
     updateFollowSpeaker(); // only with a Kandao panorama as the reference
 }
 

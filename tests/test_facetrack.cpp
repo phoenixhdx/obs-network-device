@@ -1134,16 +1134,17 @@ void testSpeakerSelector()
                                     Box::fromCenter(0.99, 0.5, 0.02, 0.06)};
     const std::vector<double> none;
 
-    // A voice at 0.6 with a few degrees of jitter: nothing before the hold, then face 1.
+    // A voice at 0.6 with a few degrees of jitter: nothing too soon, then face 1.
     int pick = -1;
     double t = 0.0;
-    for (; t < 0.75; t += 0.1) {
+    for (; t < 0.55; t += 0.1) {
         CHECK(sel.update(t, true, 0.6 + ((static_cast<int>(t * 10) % 2) ? 0.01 : -0.01), faces, none) < 0);
     }
     for (; t < 1.2 && pick < 0; t += 0.1) {
         pick = sel.update(t, true, 0.605, faces, none);
     }
     CHECK(pick == 1);
+    CHECK(sel.seats().size() == 3);
 
     // Someone else talks right away: the cooldown holds the camera.
     for (double t2 = t; t2 < t + 2.0; t2 += 0.1) {
@@ -1160,7 +1161,7 @@ void testSpeakerSelector()
     for (double t4 = 12.0; t4 < 14.0; t4 += 0.1) {
         CHECK(sel.update(t4, true, 0.25, faces, {0.25}) < 0);
     }
-    // A pause restarts the hold; a voice across the seam finds the face at 0.99.
+    // A pause; a voice across the seam finds the face at 0.99.
     CHECK(sel.update(14.0, false, 0.0, faces, {0.25}) < 0);
     pick = -1;
     for (double t5 = 20.0; t5 < 21.5 && pick < 0; t5 += 0.1) {
@@ -1168,13 +1169,14 @@ void testSpeakerSelector()
     }
     CHECK(pick == 2);
 
-    // Nobody in that direction (a speaker off-camera, or a reflection): nothing.
+    // Nobody in that direction (an off-camera voice, a reflection on the wall): nothing.
     SpeakerSelector empty(p);
     int got = -1;
     for (double t6 = 0.0; t6 < 3.0; t6 += 0.1) {
         got = std::max(got, empty.update(t6, true, 0.45, faces, none));
     }
     CHECK(got < 0);
+    CHECK(empty.biasSamples() == 0); // too far from anyone to say anything about the DOA
 
     // Two faces in the same direction: the bigger (nearer) one.
     const std::vector<Box> stacked = {Box::fromCenter(0.40, 0.45, 0.015, 0.05), Box::fromCenter(0.41, 0.55, 0.04, 0.1)};
@@ -1184,6 +1186,85 @@ void testSpeakerSelector()
         pick = near.update(t7, true, 0.405, stacked, none);
     }
     CHECK(pick == 1);
+    CHECK(near.seats().size() == 2);
+}
+
+// The faces help the DOA: a learned offset, neighbors, a lost detection, reflections.
+void testSpeakerSelectorFacesAssist()
+{
+    SpeakerParams p;
+    const std::vector<Box> faces = {Box::fromCenter(0.10, 0.5, 0.02, 0.06), Box::fromCenter(0.35, 0.5, 0.02, 0.06),
+                                    Box::fromCenter(0.60, 0.5, 0.02, 0.06), Box::fromCenter(0.85, 0.5, 0.02, 0.06)};
+
+    // The DOA reads 20 degrees off (Yaw vs the Kandao's zero): more than the tolerance, so
+    // without help nobody would ever be "there". It is learned and every speaker is found.
+    SpeakerSelector sel(p);
+    const double offset = 20.0 / 360.0;
+    const int order[] = {1, 2, 3, 0, 2};
+    std::vector<double> tracked;
+    std::vector<int> picks;
+    double t = 0.0;
+    unsigned noise = 1;
+    for (int who : order) {
+        int got = -1;
+        for (double end = t + 8.0; t < end; t += 0.1) {
+            noise = noise * 1103515245u + 12345u;
+            const double jitter = ((noise >> 16) % 1000 / 1000.0 - 0.5) * (6.0 / 360.0);
+            const int idx = sel.update(t, true, faces[static_cast<size_t>(who)].cx() + offset + jitter, faces, tracked);
+            if (idx >= 0) {
+                got = idx;
+                tracked = {faces[static_cast<size_t>(idx)].cx()};
+            }
+        }
+        picks.push_back(got);
+    }
+    CHECK((picks == std::vector<int>{1, 2, 3, 0, 2}));
+    CHECK(sel.biasApplied());
+    CHECK(std::fabs(sel.biasDeg() + 20.0) < 3.0);
+    if (g_verbose) {
+        std::printf("  learned DOA offset %.1f deg (spread %.1f, %d samples)\n", sel.biasDeg(), sel.biasSpreadDeg(),
+                    sel.biasSamples());
+    }
+
+    // Two neighbors 30 degrees apart and a DOA that wanders between them: the one who talks
+    // more (70% of the samples near them) wins, the other never takes the camera.
+    const std::vector<Box> pair = {Box::fromCenter(0.40, 0.5, 0.02, 0.06), Box::fromCenter(0.40 + 30.0 / 360.0, 0.5, 0.02, 0.06)};
+    SpeakerSelector nb(p);
+    std::vector<int> nbPicks;
+    for (double t2 = 0.0; t2 < 12.0; t2 += 0.1) {
+        const int step = static_cast<int>(std::lround(t2 * 10.0));
+        const double u = (step % 10 < 7) ? pair[1].cx() + 0.01 : pair[0].cx() + 0.015;
+        const int idx = nb.update(t2, true, u, pair, nbPicks.empty() ? std::vector<double>{} : std::vector<double>{pair[static_cast<size_t>(nbPicks.back())].cx()});
+        if (idx >= 0) {
+            nbPicks.push_back(idx);
+        }
+    }
+    CHECK((nbPicks == std::vector<int>{1}));
+
+    // The speaker's face is missed by the detector for a moment (turned head): the seat
+    // keeps its evidence, and the start waits for the face instead of picking someone else.
+    SpeakerSelector miss(p);
+    int got = -1;
+    double t3 = 0.0;
+    for (; t3 < 0.6; t3 += 0.1) {
+        got = std::max(got, miss.update(t3, true, 0.35, faces, {}));
+    }
+    std::vector<Box> without = faces;
+    without.erase(without.begin() + 1);
+    for (; t3 < 1.5; t3 += 0.1) {
+        got = std::max(got, miss.update(t3, true, 0.35, without, {}));
+    }
+    CHECK(got < 0); // nobody else was chosen meanwhile
+    got = miss.update(t3, true, 0.35, faces, {});
+    CHECK(got == 1);
+
+    // Reflections: short bursts toward an empty wall between people do not move anything.
+    SpeakerSelector refl(p);
+    int any = -1;
+    for (double t4 = 0.0; t4 < 6.0; t4 += 0.1) {
+        any = std::max(any, refl.update(t4, true, 0.225, faces, {}));
+    }
+    CHECK(any < 0);
 }
 
 int main(int argc, char *argv[])
@@ -1198,6 +1279,7 @@ int main(int argc, char *argv[])
         }
     }
     testSpeakerSelector();
+    testSpeakerSelectorFacesAssist();
     testAssignment();
     testTrackerCrossing();
     testFraming();

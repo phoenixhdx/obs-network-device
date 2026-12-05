@@ -12,6 +12,7 @@
 #include <obs.h>
 
 #include <QCheckBox>
+#include <QJsonArray>
 #include <QJsonValue>
 #include <QLabel>
 
@@ -30,6 +31,7 @@ facetrack::SpeakerParams speakerParams(const FaceTrackingSettings &s)
     p.holdSec = s.speakerHoldMs / 1000.0;
     p.cooldownSec = s.speakerCooldownMs / 1000.0;
     p.toleranceDeg = s.speakerToleranceDeg;
+    p.autoBias = s.speakerAutoBias;
     return p;
 }
 
@@ -130,6 +132,26 @@ QJsonObject ReferenceDockWidget::followSpeakerJson() const
     o.insert(QStringLiteral("toleranceDeg"), m_faceSettings.speakerToleranceDeg);
     o.insert(QStringLiteral("speaking"), m_lastSpeaking);
     o.insert(QStringLiteral("lastAngleDeg"), m_lastSpeakerAngle >= 0.0 ? QJsonValue(m_lastSpeakerAngle) : QJsonValue());
+    // What the faces taught the DOA: its offset (added to the raw angle) and the seats.
+    QJsonObject bias;
+    bias.insert(QStringLiteral("auto"), m_faceSettings.speakerAutoBias);
+    bias.insert(QStringLiteral("applied"), m_speaker.biasApplied());
+    bias.insert(QStringLiteral("offsetDeg"), m_speaker.biasDeg());
+    bias.insert(QStringLiteral("spreadDeg"), m_speaker.biasSpreadDeg());
+    bias.insert(QStringLiteral("samples"), m_speaker.biasSamples());
+    o.insert(QStringLiteral("doaBias"), bias);
+    QJsonArray seats;
+    for (const facetrack::SpeakerSelector::Seat &s : m_speaker.seats()) {
+        QJsonObject so;
+        so.insert(QStringLiteral("id"), s.id);
+        so.insert(QStringLiteral("u"), s.u);
+        so.insert(QStringLiteral("v"), s.v);
+        so.insert(QStringLiteral("score"), s.score);
+        so.insert(QStringLiteral("visible"), s.faceIndex >= 0);
+        so.insert(QStringLiteral("leading"), s.id == m_speaker.leadingSeat());
+        seats.append(so);
+    }
+    o.insert(QStringLiteral("seats"), seats);
     return o;
 }
 
@@ -148,6 +170,12 @@ QJsonObject ReferenceDockWidget::followSpeakerFromExternal(bool enabled, const Q
     }
     if (params.contains(QStringLiteral("cooldownMs"))) {
         m_faceSettings.speakerCooldownMs = std::clamp(params.value(QStringLiteral("cooldownMs")).toInt(), 0, 60000);
+    }
+    if (params.contains(QStringLiteral("autoBias"))) {
+        m_faceSettings.speakerAutoBias = params.value(QStringLiteral("autoBias")).toBool();
+    }
+    if (params.value(QStringLiteral("resetBias")).toBool()) {
+        m_speaker.resetBias();
     }
     if (params.contains(QStringLiteral("toleranceDeg"))) {
         m_faceSettings.speakerToleranceDeg =

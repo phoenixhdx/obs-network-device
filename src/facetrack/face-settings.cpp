@@ -45,6 +45,7 @@ FaceTrackingSettings loadFaceTrackingSettings(const QString &path)
     s.speakerHoldMs = std::clamp(o.value(QStringLiteral("speakerHoldMs")).toInt(800), 200, 5000);
     s.speakerCooldownMs = std::clamp(o.value(QStringLiteral("speakerCooldownMs")).toInt(4000), 0, 60000);
     s.speakerToleranceDeg = std::clamp(o.value(QStringLiteral("speakerToleranceDeg")).toDouble(15.0), 3.0, 60.0);
+    s.speakerAutoBias = o.value(QStringLiteral("speakerAutoBias")).toBool(true);
     const QJsonObject lat = o.value(QStringLiteral("ptzLatencyMs")).toObject();
     for (auto it = lat.begin(); it != lat.end(); ++it) {
         s.ptzLatencyMs.insert(it.key(), std::clamp(it.value().toInt(300), 0, 5000));
@@ -80,6 +81,7 @@ bool saveFaceTrackingSettings(const QString &path, const FaceTrackingSettings &s
     o.insert(QStringLiteral("speakerHoldMs"), s.speakerHoldMs);
     o.insert(QStringLiteral("speakerCooldownMs"), s.speakerCooldownMs);
     o.insert(QStringLiteral("speakerToleranceDeg"), s.speakerToleranceDeg);
+    o.insert(QStringLiteral("speakerAutoBias"), s.speakerAutoBias);
     QJsonObject lat;
     for (auto it = s.ptzLatencyMs.begin(); it != s.ptzLatencyMs.end(); ++it) {
         lat.insert(it.key(), it.value());

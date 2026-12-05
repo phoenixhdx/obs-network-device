@@ -43,6 +43,7 @@ struct FaceTrackingSettings {
     int speakerHoldMs = 800;
     int speakerCooldownMs = 4000;
     double speakerToleranceDeg = 15.0;
+    bool speakerAutoBias = true; // learn the DOA offset from the faces
 
     int latencyFor(const QString &cameraKey) const { return ptzLatencyMs.value(cameraKey, defaultLatencyMs); }
 };

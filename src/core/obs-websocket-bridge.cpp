@@ -408,10 +408,12 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
         p.insert(QStringLiteral("holdMs"), QStringLiteral("int (opcional, defecto 800) - La voz debe mantenerse en una direccion este tiempo antes de cambiar."));
         p.insert(QStringLiteral("cooldownMs"), QStringLiteral("int (opcional, defecto 4000) - Tiempo minimo entre dos cambios automaticos."));
         p.insert(QStringLiteral("toleranceDeg"), QStringLiteral("double (opcional, defecto 15) - Precision del angulo de voz: rostros dentro de este angulo cuentan como quien habla."));
+        p.insert(QStringLiteral("autoBias"), QStringLiteral("bool (opcional, defecto true) - Aprender el desvio del angulo de voz comparandolo con los rostros detectados."));
+        p.insert(QStringLiteral("resetBias"), QStringLiteral("bool (opcional) - Olvidar el desvio aprendido (por ejemplo despues de cambiar el Yaw de la Kandao)."));
         addReq("face_track_follow_speaker",
                "Seguir a quien habla: con la fuente 'Kandao 360 (panoramica)' como camara de referencia, el angulo de la voz (DOA) elige el rostro y la PTZ lo sigue. Respeta 'No mover la camara al aire' (otra PTZ libre toma al nuevo orador). Mientras esta activo, las zonas de audio de la Kandao no mueven presets.",
                p,
-               "{ok, enabled, available, active, holdMs, cooldownMs, toleranceDeg, speaking, lastAngleDeg}");
+               "{ok, enabled, available, active, holdMs, cooldownMs, toleranceDeg, speaking, lastAngleDeg, doaBias{auto, applied, offsetDeg, spreadDeg, samples}, seats[{id, u, v, score, visible, leading}]}");
     }
 
     addReq("face_track_status",
@@ -938,6 +940,12 @@ void handleFaceTrackFollowSpeaker(obs_data_t *req, obs_data_t *resp, void *)
     }
     if (obs_data_has_user_value(req, "toleranceDeg")) {
         params.insert(QStringLiteral("toleranceDeg"), obs_data_get_double(req, "toleranceDeg"));
+    }
+    if (obs_data_has_user_value(req, "autoBias")) {
+        params.insert(QStringLiteral("autoBias"), obs_data_get_bool(req, "autoBias"));
+    }
+    if (obs_data_has_user_value(req, "resetBias")) {
+        params.insert(QStringLiteral("resetBias"), obs_data_get_bool(req, "resetBias"));
     }
     writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) { return d.followSpeakerFromExternal(enabled, params); }),
                        resp);
