@@ -217,6 +217,7 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
     workflow.append(QStringLiteral("6) Camara de referencia: 'refcam_get_status' con detectFaces=true devuelve las PTZ calibradas y los rostros detectados (u,v normalizados 0..1 sobre la imagen de referencia); 'capture_snapshot' con su reference.sourceName muestra esa imagen."));
     workflow.append(QStringLiteral("7) Para encuadrar algo visto en la referencia usa 'refcam_aim_point' (centrar) o 'refcam_aim_box' (centrar y ajustar el zoom al recuadro)."));
     workflow.append(QStringLiteral("8) Para seguir a una persona usa 'face_track_start' con el u,v de su rostro; consulta 'face_track_status' (aiming -> acquiring -> tracking) y termina con 'face_track_stop'."));
+    workflow.append(QStringLiteral("9) En una reunion con la Kandao como referencia, 'face_track_follow_speaker' con enabled=true hace que la PTZ siga sola a quien habla."));
     root.insert(QStringLiteral("recommendedWorkflowForLLM"), workflow);
 
     QJsonArray reqs;
@@ -401,10 +402,22 @@ void handleDescribeCapabilities(obs_data_t *, obs_data_t *resp, void *)
                "{ok, framing, ptz?, appliedToActiveSession}");
     }
 
+    {
+        QJsonObject p;
+        p.insert(QStringLiteral("enabled"), QStringLiteral("bool (requerido) - Activar o desactivar el seguimiento automatico de quien habla."));
+        p.insert(QStringLiteral("holdMs"), QStringLiteral("int (opcional, defecto 800) - La voz debe mantenerse en una direccion este tiempo antes de cambiar."));
+        p.insert(QStringLiteral("cooldownMs"), QStringLiteral("int (opcional, defecto 4000) - Tiempo minimo entre dos cambios automaticos."));
+        p.insert(QStringLiteral("toleranceDeg"), QStringLiteral("double (opcional, defecto 15) - Precision del angulo de voz: rostros dentro de este angulo cuentan como quien habla."));
+        addReq("face_track_follow_speaker",
+               "Seguir a quien habla: con la fuente 'Kandao 360 (panoramica)' como camara de referencia, el angulo de la voz (DOA) elige el rostro y la PTZ lo sigue. Respeta 'No mover la camara al aire' (otra PTZ libre toma al nuevo orador). Mientras esta activo, las zonas de audio de la Kandao no mueven presets.",
+               p,
+               "{ok, enabled, available, active, holdMs, cooldownMs, toleranceDeg, speaking, lastAngleDeg}");
+    }
+
     addReq("face_track_status",
            "Estado del seguimiento de rostros: motor de deteccion y, por PTZ, estado (aiming, acquiring, tracking, searching, lost, paused), encuadre y estadisticas.",
            QJsonObject{},
-           "{ok, engineReady, engineError?, defaultFraming, startPending, sessions[{name, sourceName, sourceUuid, state, message, framing, groupMembers, stats}]}");
+           "{ok, engineReady, engineError?, defaultFraming, startPending, sessions[{name, sourceName, sourceUuid, state, message, framing, groupMembers, stats}], followSpeaker{enabled, available, active, lastAngleDeg}}");
 
     root.insert(QStringLiteral("requests"), reqs);
     writeJsonToObsData(root, resp);
@@ -909,6 +922,27 @@ void handleFaceTrackSetFraming(obs_data_t *req, obs_data_t *resp, void *)
                        resp);
 }
 
+void handleFaceTrackFollowSpeaker(obs_data_t *req, obs_data_t *resp, void *)
+{
+    if (!req || !obs_data_has_user_value(req, "enabled")) {
+        writeJsonToObsData(errorJson(QStringLiteral("Falta el parametro 'enabled' (true/false).")), resp);
+        return;
+    }
+    const bool enabled = obs_data_get_bool(req, "enabled");
+    QJsonObject params;
+    if (obs_data_has_user_value(req, "holdMs")) {
+        params.insert(QStringLiteral("holdMs"), static_cast<int>(obs_data_get_int(req, "holdMs")));
+    }
+    if (obs_data_has_user_value(req, "cooldownMs")) {
+        params.insert(QStringLiteral("cooldownMs"), static_cast<int>(obs_data_get_int(req, "cooldownMs")));
+    }
+    if (obs_data_has_user_value(req, "toleranceDeg")) {
+        params.insert(QStringLiteral("toleranceDeg"), obs_data_get_double(req, "toleranceDeg"));
+    }
+    writeJsonToObsData(callReferenceDock([&](ReferenceDockWidget &d) { return d.followSpeakerFromExternal(enabled, params); }),
+                       resp);
+}
+
 void handleFaceTrackStatus(obs_data_t *, obs_data_t *resp, void *)
 {
     QJsonObject st = callReferenceDock([](ReferenceDockWidget &d) { return d.statusJsonForExternal(); });
@@ -944,6 +978,7 @@ constexpr VendorRequest kRequests[] = {
     {"face_track_start", handleFaceTrackStart},
     {"face_track_stop", handleFaceTrackStop},
     {"face_track_set_framing", handleFaceTrackSetFraming},
+    {"face_track_follow_speaker", handleFaceTrackFollowSpeaker},
     {"face_track_status", handleFaceTrackStatus},
 };
 

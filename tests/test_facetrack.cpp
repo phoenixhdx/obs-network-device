@@ -9,6 +9,7 @@
 #include "facetrack/face-decoders.hpp"
 #include "facetrack/face-engine.hpp"
 #include "facetrack/face-framing.hpp"
+#include "facetrack/speaker-selector.hpp"
 #include "facetrack/face-image.hpp"
 #include "facetrack/face-track-session.hpp"
 #include "facetrack/face-tracker.hpp"
@@ -1117,6 +1118,74 @@ void testRealModels()
 
 } // namespace
 
+// Follow the speaker on a 360 reference: steady voice -> the face in that direction.
+void testSpeakerSelector()
+{
+    CHECK(std::fabs(circularDistance(0.98, 0.02) - 0.04) < 1e-9); // across the seam
+    CHECK(std::fabs(circularDistance(0.2, 0.7) - 0.5) < 1e-9);
+
+    SpeakerParams p;
+    p.holdSec = 0.8;
+    p.cooldownSec = 4.0;
+    p.toleranceDeg = 15.0;
+    SpeakerSelector sel(p);
+    // Three people around the table; the one at 0.99 sits on the seam.
+    const std::vector<Box> faces = {Box::fromCenter(0.25, 0.5, 0.02, 0.06), Box::fromCenter(0.60, 0.5, 0.03, 0.08),
+                                    Box::fromCenter(0.99, 0.5, 0.02, 0.06)};
+    const std::vector<double> none;
+
+    // A voice at 0.6 with a few degrees of jitter: nothing before the hold, then face 1.
+    int pick = -1;
+    double t = 0.0;
+    for (; t < 0.75; t += 0.1) {
+        CHECK(sel.update(t, true, 0.6 + ((static_cast<int>(t * 10) % 2) ? 0.01 : -0.01), faces, none) < 0);
+    }
+    for (; t < 1.2 && pick < 0; t += 0.1) {
+        pick = sel.update(t, true, 0.605, faces, none);
+    }
+    CHECK(pick == 1);
+
+    // Someone else talks right away: the cooldown holds the camera.
+    for (double t2 = t; t2 < t + 2.0; t2 += 0.1) {
+        CHECK(sel.update(t2, true, 0.25, faces, {0.6}) < 0);
+    }
+    // ... after it, the new speaker wins.
+    pick = -1;
+    for (double t3 = 5.5; t3 < 7.0 && pick < 0; t3 += 0.1) {
+        pick = sel.update(t3, true, 0.25, faces, {0.6});
+    }
+    CHECK(pick == 0);
+
+    // The tracked person keeps talking: no new start.
+    for (double t4 = 12.0; t4 < 14.0; t4 += 0.1) {
+        CHECK(sel.update(t4, true, 0.25, faces, {0.25}) < 0);
+    }
+    // A pause restarts the hold; a voice across the seam finds the face at 0.99.
+    CHECK(sel.update(14.0, false, 0.0, faces, {0.25}) < 0);
+    pick = -1;
+    for (double t5 = 20.0; t5 < 21.5 && pick < 0; t5 += 0.1) {
+        pick = sel.update(t5, true, 0.01, faces, {0.25});
+    }
+    CHECK(pick == 2);
+
+    // Nobody in that direction (a speaker off-camera, or a reflection): nothing.
+    SpeakerSelector empty(p);
+    int got = -1;
+    for (double t6 = 0.0; t6 < 3.0; t6 += 0.1) {
+        got = std::max(got, empty.update(t6, true, 0.45, faces, none));
+    }
+    CHECK(got < 0);
+
+    // Two faces in the same direction: the bigger (nearer) one.
+    const std::vector<Box> stacked = {Box::fromCenter(0.40, 0.45, 0.015, 0.05), Box::fromCenter(0.41, 0.55, 0.04, 0.1)};
+    SpeakerSelector near(p);
+    pick = -1;
+    for (double t7 = 0.0; t7 < 2.0 && pick < 0; t7 += 0.1) {
+        pick = near.update(t7, true, 0.405, stacked, none);
+    }
+    CHECK(pick == 1);
+}
+
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
@@ -1128,6 +1197,7 @@ int main(int argc, char *argv[])
             g_dump = true;
         }
     }
+    testSpeakerSelector();
     testAssignment();
     testTrackerCrossing();
     testFraming();

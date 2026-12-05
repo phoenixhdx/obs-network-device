@@ -22,6 +22,9 @@ namespace netdev {
  *
  * Seguro para llamar desde cualquier hilo (las fuentes de OBS se muestran y destruyen en
  * otros hilos). Crear la instancia en el hilo principal (obs_module_load).
+ *
+ * Tambien lleva la direccion de quien habla (DOA) de la consola al dock de la camara de
+ * referencia, para "seguir a quien habla" sobre la panoramica.
  */
 class KandaoPanoramaHub : public QObject {
     Q_OBJECT
@@ -42,8 +45,17 @@ public:
     void removeDemand();
     bool demanded() const;
 
+    // Voice direction (Kandao DOA). `u` is the horizontal position on the panorama (0..1),
+    // mapped by the console's stitcher like the DOA it draws. Call on the UI thread.
+    void publishSpeaker(double u, double angleDeg, bool speaking, double level);
+    // The reference dock follows the speaker: the console's "Auto PTZ" zones step aside.
+    void setFollowSpeakerActive(bool active);
+    bool followSpeakerActive() const;
+
 signals:
     void demandChanged(bool demanded);
+    void speakerUpdated(double u, double angleDeg, bool speaking, double level);
+    void followSpeakerChanged(bool active);
 
 private:
     KandaoPanoramaHub();
@@ -55,6 +67,7 @@ private:
     std::map<int, Subscriber> m_subscribers;
     int m_nextId = 1;
     int m_demand = 0;
+    bool m_followSpeaker = false;
 };
 
 } // namespace netdev

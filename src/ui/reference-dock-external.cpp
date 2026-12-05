@@ -201,6 +201,7 @@ QJsonObject ReferenceDockWidget::statusJsonForExternal() const
         sessions.append(o);
     }
     ft.insert(QStringLiteral("sessions"), sessions);
+    ft.insert(QStringLiteral("followSpeaker"), followSpeakerJson());
     out.insert(QStringLiteral("faceTracking"), ft);
     return out;
 }
@@ -278,6 +279,26 @@ QJsonObject ReferenceDockWidget::aimBoxFromExternal(const QString &ptz, double u
 QJsonObject ReferenceDockWidget::faceTrackStartFromExternal(const QString &ptz, double u, double v,
                                                             const QString &framing, bool force)
 {
+    facetrack::FramingMode mode = m_faceSettings.framing;
+    if (!framing.trimmed().isEmpty() && !validFraming(framing, mode)) {
+        return fail(QStringLiteral("Encuadre invalido. Usa 'closeup', 'medium' o 'group'."));
+    }
+    if (mode != m_faceSettings.framing) {
+        if (m_framingGroup) {
+            if (auto *b = m_framingGroup->button(static_cast<int>(mode))) {
+                b->setChecked(true);
+            }
+        }
+        m_faceSettings.framing = mode;
+        saveFaceSettings();
+    }
+    return startFaceTrackingAt(ptz, u, v, force);
+}
+
+// The press-and-hold start without the mouse (obs-websocket, follow the speaker): the face
+// nearest to (u, v) of the reference, with the dock's framing.
+QJsonObject ReferenceDockWidget::startFaceTrackingAt(const QString &ptz, double u, double v, bool force)
+{
     if (!m_faceWorker || (!m_faceWorker->engineReady() && !m_faceWorker->engineError().empty())) {
         return fail(QStringLiteral("El motor de deteccion de rostros no esta disponible: %1")
                         .arg(m_faceWorker ? QString::fromStdString(m_faceWorker->engineError()) : QString()));
@@ -285,10 +306,7 @@ QJsonObject ReferenceDockWidget::faceTrackStartFromExternal(const QString &ptz, 
     if (m_refUuid.isEmpty()) {
         return fail(QStringLiteral("La camara de referencia no tiene fuente de video en OBS."));
     }
-    facetrack::FramingMode mode = m_faceSettings.framing;
-    if (!framing.trimmed().isEmpty() && !validFraming(framing, mode)) {
-        return fail(QStringLiteral("Encuadre invalido. Usa 'closeup', 'medium' o 'group'."));
-    }
+    const facetrack::FramingMode mode = m_faceSettings.framing;
     // Same checks as a click, on the PTZ that would be used; the start itself redoes them.
     int idx = -1;
     bool switched = false;
@@ -300,14 +318,6 @@ QJsonObject ReferenceDockWidget::faceTrackStartFromExternal(const QString &ptz, 
         return fail(QStringLiteral("La PTZ '%1' no tiene modelo de campo visual medido (hace falta para seguir rostros).")
                         .arg(m_ptzs.at(idx).link.displayName));
     }
-    if (m_framingGroup) {
-        if (auto *b = m_framingGroup->button(static_cast<int>(mode))) {
-            b->setChecked(true);
-        }
-    }
-    m_faceSettings.framing = mode;
-    saveFaceSettings();
-
     // The press-and-hold path, without the mouse: the face nearest to (u, v) is the target.
     m_holdActive = false;
     m_holdU = u;

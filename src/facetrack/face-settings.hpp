@@ -37,6 +37,13 @@ struct FaceTrackingSettings {
     QMap<QString, int> ptzLatencyMs; // per PTZ camera key: PTZ source delay
     int defaultLatencyMs = 300;
 
+    // Follow the speaker (360 Kandao reference + its DOA): start tracking the face the voice
+    // comes from. Hold/cooldown/tolerance as in facetrack::SpeakerParams.
+    bool followSpeaker = false;
+    int speakerHoldMs = 800;
+    int speakerCooldownMs = 4000;
+    double speakerToleranceDeg = 15.0;
+
     int latencyFor(const QString &cameraKey) const { return ptzLatencyMs.value(cameraKey, defaultLatencyMs); }
 };
 

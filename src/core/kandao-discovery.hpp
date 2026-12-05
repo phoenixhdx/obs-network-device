@@ -21,9 +21,10 @@ struct KandaoDevice {
 };
 
 /**
- * Finds the Kandaos on the network. The app publishes a generic _http._tcp service
- * (NsdManager, web port 8088, TXT cameras/basePort/res/format), so every candidate is
- * confirmed with GET /api/status: only the app answers it with its channels.
+ * Finds the Kandaos on the network. The app publishes _kandao._tcp, and a generic
+ * _http._tcp (the only one in older builds; NsdManager, web port 8088, TXT
+ * cameras/basePort/res/format). Every candidate is confirmed with GET /api/status: only
+ * the app answers it with its channels. The same Kandao on both types is reported once.
  */
 class KandaoDiscovery : public QObject {
     Q_OBJECT

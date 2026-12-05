@@ -97,6 +97,29 @@ bool KandaoPanoramaHub::demanded() const
     return m_demand > 0;
 }
 
+void KandaoPanoramaHub::publishSpeaker(double u, double angleDeg, bool speaking, double level)
+{
+    emit speakerUpdated(u, angleDeg, speaking, level);
+}
+
+void KandaoPanoramaHub::setFollowSpeakerActive(bool active)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_followSpeaker == active) {
+            return;
+        }
+        m_followSpeaker = active;
+    }
+    emit followSpeakerChanged(active);
+}
+
+bool KandaoPanoramaHub::followSpeakerActive() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_followSpeaker;
+}
+
 void KandaoPanoramaHub::notifyDemand(bool demanded)
 {
     // Queued: delivered on the hub's (UI) thread, never inside an OBS callback.

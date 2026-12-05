@@ -10,6 +10,7 @@
 
 #include "reference-dock.hpp"
 
+#include "core/kandao-panorama-hub.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "facetrack/qimage-rgb.hpp"
 #include "refcam/ptz-selection.hpp"
@@ -21,6 +22,7 @@
 
 #include <QApplication>
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QDir>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -99,6 +101,10 @@ void ReferenceDockWidget::setupFaceUi(QVBoxLayout *root)
         m_framingGroup->addButton(b, static_cast<int>(m.mode));
         h->addWidget(b);
     }
+    m_followSpeakerCheck = new QCheckBox(L("FaceTrack.FollowSpeaker"), m_faceBar);
+    m_followSpeakerCheck->setEnabled(false);
+    m_followSpeakerCheck->setToolTip(L("FaceTrack.FollowSpeakerNeedsKandao"));
+    h->addWidget(m_followSpeakerCheck);
     h->addStretch(1);
     m_stopTrackBtn = new QPushButton(L("FaceTrack.Stop"), m_faceBar);
     m_stopTrackBtn->setToolTip(L("FaceTrack.StopTip"));
@@ -119,6 +125,12 @@ void ReferenceDockWidget::setupFaceUi(QVBoxLayout *root)
         }
     });
     connect(m_faceSettingsBtn, &QPushButton::clicked, this, &ReferenceDockWidget::onFaceSettings);
+    connect(m_followSpeakerCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_faceSettings.followSpeaker = on;
+        saveFaceSettings();
+        updateFollowSpeaker();
+    });
+    connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::speakerUpdated, this, &ReferenceDockWidget::onSpeaker);
 }
 
 void ReferenceDockWidget::loadFaceSettings()
@@ -214,7 +226,7 @@ void ReferenceDockWidget::onReferenceImageForFaces(const QImage &img)
         submitReferenceJob(img, false, -1.0, -1.0);
         return;
     }
-    bool want = false, emb = false, any = false;
+    bool want = m_followActive, emb = false, any = m_followActive; // the speaker needs fresh faces
     for (auto &kv : m_faceSessions) {
         const facetrack::FaceTrackSession &s = *kv.second.session;
         if (!s.active()) {
@@ -585,7 +597,7 @@ void ReferenceDockWidget::onFaceTimer()
         m_startPending = false;
         onViewClicked(m_holdU, m_holdV, m_pendingMods);
     }
-    if (m_faceSessions.empty() && !m_startPending) {
+    if (m_faceSessions.empty() && !m_startPending && !m_followActive) {
         m_faceTimer.stop(); // it was started only for an external start's timeout
         return;
     }
@@ -607,11 +619,15 @@ void ReferenceDockWidget::onFaceTimer()
     // Reference frames are polled by the dock while it is visible; keep them coming for the
     // fallback search when it is hidden.
     if (!isVisible()) {
+        bool poll = m_followActive; // faces for the next speaker
         for (auto &kv : m_faceSessions) {
-            if (kv.second.session->wantsReferenceDetections()) {
-                pollFrame();
-                break;
-            }
+            poll = poll || kv.second.session->wantsReferenceDetections();
+        }
+        // At the detection rate, not every tick: a 2560x720 readback 20 times a second for a
+        // panorama that changes 2-5 times a second would be waste.
+        if (poll && t - m_lastHiddenPoll >= 1.0 / std::max(1, m_faceSettings.referenceFps)) {
+            m_lastHiddenPoll = t;
+            pollFrame();
         }
     }
     refreshFaceOverlay();

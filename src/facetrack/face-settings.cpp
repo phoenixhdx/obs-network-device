@@ -41,6 +41,10 @@ FaceTrackingSettings loadFaceTrackingSettings(const QString &path)
     s.ptzDetectWidth = std::clamp(o.value(QStringLiteral("ptzDetectWidth")).toInt(320), 160, 1920);
     s.showPtzView = o.value(QStringLiteral("showPtzView")).toBool(true);
     s.defaultLatencyMs = std::clamp(o.value(QStringLiteral("defaultLatencyMs")).toInt(300), 0, 5000);
+    s.followSpeaker = o.value(QStringLiteral("followSpeaker")).toBool(false);
+    s.speakerHoldMs = std::clamp(o.value(QStringLiteral("speakerHoldMs")).toInt(800), 200, 5000);
+    s.speakerCooldownMs = std::clamp(o.value(QStringLiteral("speakerCooldownMs")).toInt(4000), 0, 60000);
+    s.speakerToleranceDeg = std::clamp(o.value(QStringLiteral("speakerToleranceDeg")).toDouble(15.0), 3.0, 60.0);
     const QJsonObject lat = o.value(QStringLiteral("ptzLatencyMs")).toObject();
     for (auto it = lat.begin(); it != lat.end(); ++it) {
         s.ptzLatencyMs.insert(it.key(), std::clamp(it.value().toInt(300), 0, 5000));
@@ -72,6 +76,10 @@ bool saveFaceTrackingSettings(const QString &path, const FaceTrackingSettings &s
     o.insert(QStringLiteral("ptzDetectWidth"), s.ptzDetectWidth);
     o.insert(QStringLiteral("showPtzView"), s.showPtzView);
     o.insert(QStringLiteral("defaultLatencyMs"), s.defaultLatencyMs);
+    o.insert(QStringLiteral("followSpeaker"), s.followSpeaker);
+    o.insert(QStringLiteral("speakerHoldMs"), s.speakerHoldMs);
+    o.insert(QStringLiteral("speakerCooldownMs"), s.speakerCooldownMs);
+    o.insert(QStringLiteral("speakerToleranceDeg"), s.speakerToleranceDeg);
     QJsonObject lat;
     for (auto it = s.ptzLatencyMs.begin(); it != s.ptzLatencyMs.end(); ++it) {
         lat.insert(it.key(), it.value());

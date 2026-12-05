@@ -1,5 +1,7 @@
 #include "reference-dock.hpp"
 
+#include "core/kandao-panorama-hub.hpp"
+
 #include "core/device-registry.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "refcam/ptz-selection.hpp"
@@ -49,6 +51,7 @@ ReferenceDockWidget::ReferenceDockWidget(const QString &referenceDir, const QStr
 
 ReferenceDockWidget::~ReferenceDockWidget()
 {
+    KandaoPanoramaHub::instance().setFollowSpeakerActive(false); // the console's zones are free again
     m_faceTimer.stop();
     m_faceWorker.reset(); // joins the analysis thread before anything else goes away
     stopTimers();
@@ -201,6 +204,7 @@ void ReferenceDockWidget::onReferenceChanged()
         m_showing.set(m_refUuid);
     }
     rebuildPtzs();
+    updateFollowSpeaker(); // only with a Kandao panorama as the reference
 }
 
 void ReferenceDockWidget::loadPtzData(PtzRuntime &r)

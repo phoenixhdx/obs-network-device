@@ -751,6 +751,9 @@ void PtzDockWidget::onKandaoAudioUpdated(const KandaoAudioEvent &ev)
 {
     m_lastKandaoAudio = ev;
     ObsWebSocketBridge::instance().emitKandaoAudioEvent(ev);
+    // Same mapping as the DOA drawn on the panorama: the reference dock follows the speaker.
+    KandaoPanoramaHub::instance().publishSpeaker(m_kandao.stitcher().angleDegToNormX(ev.angleDeg), ev.angleDeg,
+                                                 ev.speaking, ev.level);
     m_panoramaView->setAudioDoa(ev.angleDeg, ev.speaking, m_suggestedZoneId);
     if (m_bigPanoramaView) {
         m_bigPanoramaView->setAudioDoa(ev.angleDeg, ev.speaking, m_suggestedZoneId);
@@ -767,6 +770,14 @@ void PtzDockWidget::onKandaoZoneSuggested(const KandaoAudioZone &zone)
 void PtzDockWidget::onKandaoZoneTriggered(const KandaoAudioZone &zone)
 {
     m_suggestedZoneId = zone.id;
+    if (KandaoPanoramaHub::instance().followSpeakerActive()) {
+        // The reference dock aims at the speaker's face: a preset now would fight it.
+        if (m_statusLabel) {
+            m_statusLabel->setText(QStringLiteral("Zona '%1': sin mover (\"Seguir a quien habla\" esta activo en la "
+                                                  "camara de referencia)").arg(zone.name));
+        }
+        return;
+    }
     triggerZonePreset(zone);
 }
 

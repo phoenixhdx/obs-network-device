@@ -4,6 +4,7 @@
 #include "facetrack/face-settings.hpp"
 #include "facetrack/face-track-session.hpp"
 #include "facetrack/face-worker.hpp"
+#include "facetrack/speaker-selector.hpp"
 #include "onvif/onvif-client.hpp"
 #include "refcam/fov-model.hpp"
 #include "refcam/mapping-model.hpp"
@@ -63,6 +64,7 @@ public:
     QJsonObject faceTrackStartFromExternal(const QString &ptz, double u, double v, const QString &framing, bool force);
     QJsonObject faceTrackStopFromExternal(const QString &ptz, bool all);
     QJsonObject faceTrackSetFramingFromExternal(const QString &ptz, const QString &framing);
+    QJsonObject followSpeakerFromExternal(bool enabled, const QJsonObject &params);
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -113,6 +115,13 @@ private:
                   bool &zoomValid);
     int ptzIndexForExternal(const QString &ptz) const;
     QJsonObject choosePtzForExternal(const QString &ptz, bool force, int &idx, bool &switched);
+    QJsonObject startFaceTrackingAt(const QString &ptz, double u, double v, bool force);
+
+    // Follow the speaker (reference-dock-speaker.cpp): Kandao DOA -> face on the 360 reference.
+    bool isKandaoReference() const;
+    void updateFollowSpeaker();
+    void onSpeaker(double u, double angleDeg, bool speaking, double level);
+    QJsonObject followSpeakerJson() const;
     double depthBlend() const;
     ReferenceCameraConfig *currentRef();
 
@@ -212,6 +221,13 @@ private:
     Qt::KeyboardModifiers m_pendingMods;
     double m_pendingSince = 0.0;
     QString m_displayedPtzKey;
+    QCheckBox *m_followSpeakerCheck = nullptr;
+    bool m_followActive = false; // setting on and the reference is a Kandao panorama
+    facetrack::SpeakerSelector m_speaker;
+    ObsSourceShowingRef m_followShowing; // keeps the panorama (and the Kandao live) on while hidden
+    double m_lastSpeakerAngle = -1.0;
+    double m_lastHiddenPoll = -1e9;
+    bool m_lastSpeaking = false;
     bool m_externalDetectWanted = false; // refcam_get_status asked for fresh faces
     int m_refDetections = 0;             // reference detections finished (for the external wait)
     QWidget *m_faceBar = nullptr;

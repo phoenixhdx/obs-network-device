@@ -990,6 +990,9 @@ void testMdnsAndKandaoDiscovery()
     svc.txt.insert(QStringLiteral("cameras"), QStringLiteral("0,2,3"));
     svc.txt.insert(QStringLiteral("baseport"), QStringLiteral("9000"));
     CHECK(KandaoDiscovery::looksLikeMultiStreamer(svc));
+    MdnsService ownType;
+    ownType.serviceType = QStringLiteral("_kandao._tcp");
+    CHECK(KandaoDiscovery::looksLikeMultiStreamer(ownType));
     MdnsService printer;
     printer.txt.insert(QStringLiteral("path"), QStringLiteral("/"));
     CHECK(!KandaoDiscovery::looksLikeMultiStreamer(printer));

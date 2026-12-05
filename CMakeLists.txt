@@ -93,6 +93,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/ui/reference-dock.cpp
   src/ui/reference-dock-face.cpp
   src/ui/reference-dock-external.cpp
+  src/ui/reference-dock-speaker.cpp
   src/ui/face-tracking-settings-dialog.hpp
   src/ui/face-tracking-settings-dialog.cpp
 )

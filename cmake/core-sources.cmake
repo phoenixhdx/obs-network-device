@@ -67,6 +67,8 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/facetrack/face-track-session.cpp
   ${NETDEV_ROOT}/src/facetrack/face-worker.hpp
   ${NETDEV_ROOT}/src/facetrack/face-worker.cpp
+  ${NETDEV_ROOT}/src/facetrack/speaker-selector.hpp
+  ${NETDEV_ROOT}/src/facetrack/speaker-selector.cpp
   # ... and its Qt glue (no libobs)
   ${NETDEV_ROOT}/src/facetrack/qimage-rgb.hpp
   ${NETDEV_ROOT}/src/facetrack/qimage-rgb.cpp

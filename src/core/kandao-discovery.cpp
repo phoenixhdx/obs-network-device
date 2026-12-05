@@ -23,7 +23,8 @@ bool KandaoDiscovery::start(int timeoutMs)
         return true;
     }
     m_seen.clear();
-    m_browsing = m_browser.browse({QStringLiteral("_http._tcp")}, timeoutMs);
+    // _kandao._tcp from the app since it has its own type; _http._tcp for the older builds.
+    m_browsing = m_browser.browse({QStringLiteral("_kandao._tcp"), QStringLiteral("_http._tcp")}, timeoutMs);
     if (!m_browsing) {
         emit finished();
     }
@@ -32,6 +33,9 @@ bool KandaoDiscovery::start(int timeoutMs)
 
 bool KandaoDiscovery::looksLikeMultiStreamer(const MdnsService &s)
 {
+    if (s.serviceType.compare(QLatin1String("_kandao._tcp"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
     // No TXT at all (lost packet): let /api/status decide.
     return s.txt.isEmpty() || (s.txt.contains(QStringLiteral("cameras")) && s.txt.contains(QStringLiteral("baseport")));
 }
