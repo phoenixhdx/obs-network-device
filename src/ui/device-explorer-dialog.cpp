@@ -50,8 +50,7 @@ DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QW
     connect(m_provider, &IDeviceProvider::snapshotReady, this, &DeviceExplorerDialog::onSnapshotReady);
     connect(m_provider, &IDeviceProvider::snapshotError, this, &DeviceExplorerDialog::onSnapshotError);
     connect(m_hdxBrowser, &MdnsBrowser::serviceFound, this, [this](const MdnsService &svc) {
-        const QString ip = svc.address.toString();
-        const QString host = !ip.isEmpty() ? ip : svc.host;
+        const QString host = !svc.address.isEmpty() ? svc.address : svc.host;
         if (host.isEmpty()) return;
         const quint16 port = svc.port ? svc.port : 8080;
         const QString id = QStringLiteral("hdx:%1").arg(host.toLower());
@@ -59,10 +58,10 @@ DeviceExplorerDialog::DeviceExplorerDialog(const SourceConfig &initialConfig, QW
 
         HdxDiscoveredDevice d;
         d.id = HdxOutputManager::makeDeviceId(host);
-        d.name = svc.name.isEmpty() ? QStringLiteral("PhoenixHDX (%1)").arg(host) : svc.name;
+        d.name = svc.instance.isEmpty() ? QStringLiteral("PhoenixHDX (%1)").arg(host) : svc.instance;
         d.host = host;
         d.port = port;
-        d.serviceType = svc.type;
+        d.serviceType = svc.serviceType;
         d.baseUrl = (port == 80) ? QStringLiteral("http://%1").arg(host)
                                  : QStringLiteral("http://%1:%2").arg(host).arg(port);
         m_hdxDevices.insert(id, d);
@@ -329,7 +328,7 @@ void DeviceExplorerDialog::onStartScan()
     m_scanProgress->setVisible(true);
     m_scanStatusLabel->setText(QStringLiteral("Buscando dispositivos ONVIF y PhoenixHDX en la red local..."));
     m_provider->startScan(3000);
-    m_hdxBrowser->start({QStringLiteral("_hdx._tcp.local"), QStringLiteral("_hdxtp._tcp.local")}, 2500);
+    m_hdxBrowser->browse({QStringLiteral("_hdx._tcp"), QStringLiteral("_hdxtp._tcp")}, 2500);
 }
 
 void DeviceExplorerDialog::onScanFinished()

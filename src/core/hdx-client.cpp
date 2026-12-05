@@ -240,8 +240,7 @@ QList<HdxDiscoveredDevice> HdxClient::discover(int timeoutMs)
 
     MdnsBrowser browser;
     QObject::connect(&browser, &MdnsBrowser::serviceFound, &browser, [&](const MdnsService &svc) {
-        const QString ip = svc.address.toString();
-        const QString host = !ip.isEmpty() ? ip : svc.host;
+        const QString host = !svc.address.isEmpty() ? svc.address : svc.host;
         if (host.isEmpty()) return;
         const quint16 port = svc.port ? svc.port : 8080;
         const QString key = host.toLower();
@@ -250,8 +249,8 @@ QList<HdxDiscoveredDevice> HdxClient::discover(int timeoutMs)
         HdxDiscoveredDevice d;
         d.host = host;
         d.port = port;
-        d.name = svc.name.isEmpty() ? host : svc.name;
-        d.serviceType = svc.type;
+        d.name = svc.instance.isEmpty() ? host : svc.instance;
+        d.serviceType = svc.serviceType;
         d.baseUrl = (port == 80) ? QStringLiteral("http://%1").arg(host)
                                  : QStringLiteral("http://%1:%2").arg(host).arg(port);
         d.id = QStringLiteral("hdx_%1").arg(host).replace(QLatin1Char('.'), QLatin1Char('_'))
@@ -259,7 +258,7 @@ QList<HdxDiscoveredDevice> HdxClient::discover(int timeoutMs)
         byHost.insert(key, d);
     });
 
-    browser.start({QStringLiteral("_hdx._tcp.local"), QStringLiteral("_hdxtp._tcp.local")}, timeoutMs);
+    browser.browse({QStringLiteral("_hdx._tcp"), QStringLiteral("_hdxtp._tcp")}, timeoutMs);
     QEventLoop loop;
     QObject::connect(&browser, &MdnsBrowser::finished, &loop, &QEventLoop::quit);
     QTimer::singleShot(timeoutMs + 400, &loop, &QEventLoop::quit);
