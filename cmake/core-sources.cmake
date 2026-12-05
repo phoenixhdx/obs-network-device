@@ -11,6 +11,10 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/core/panorama-builder.cpp
   ${NETDEV_ROOT}/src/core/panorama-store.hpp
   ${NETDEV_ROOT}/src/core/panorama-store.cpp
+  ${NETDEV_ROOT}/src/core/fisheye-stitcher.hpp
+  ${NETDEV_ROOT}/src/core/fisheye-stitcher.cpp
+  ${NETDEV_ROOT}/src/core/kandao-client.hpp
+  ${NETDEV_ROOT}/src/core/kandao-client.cpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.hpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.cpp
   ${NETDEV_ROOT}/src/onvif/ws-discovery.hpp

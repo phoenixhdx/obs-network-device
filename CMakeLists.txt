@@ -6,15 +6,17 @@ project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
+option(BUILD_PLUGIN "Build OBS Studio plugin module" ON)
 option(BUILD_TESTS "Build unit test suite" ON)
 
-include(compilerconfig)
-include(defaults)
-include(helpers)
-
-find_package(libobs REQUIRED)
-if(ENABLE_FRONTEND_API)
-  find_package(obs-frontend-api REQUIRED)
+if(BUILD_PLUGIN)
+  include(compilerconfig)
+  include(defaults)
+  include(helpers)
+  find_package(libobs REQUIRED)
+  if(ENABLE_FRONTEND_API)
+    find_package(obs-frontend-api REQUIRED)
+  endif()
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Xml)
@@ -50,12 +52,16 @@ if(OS_LINUX OR OS_FREEBSD OR OS_OPENBSD)
 endif()
 
 # OBS Studio Plugin Module
+if(BUILD_PLUGIN)
 add_library(${CMAKE_PROJECT_NAME} MODULE
   src/plugin-main.cpp
   src/core/http-snapshot-streamer.hpp
   src/core/http-snapshot-streamer.cpp
   src/core/obs-frame-capture.hpp
   src/core/obs-frame-capture.cpp
+  src/core/obs-websocket-api.h
+  src/core/obs-websocket-bridge.hpp
+  src/core/obs-websocket-bridge.cpp
   src/core/panorama-scanner.hpp
   src/core/panorama-scanner.cpp
   src/input/joystick-controller.hpp
@@ -109,6 +115,7 @@ target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+endif()
 
 # Face tracking runtime files: ONNX Runtime next to the plugin binary (loaded at run time),
 # the default models in data/models and the third-party licenses in data/licenses.

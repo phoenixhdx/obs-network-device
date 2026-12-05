@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/device-types.hpp"
+#include "core/kandao-client.hpp"
 #include "core/panorama-scanner.hpp"
 #include "core/panorama-store.hpp"
 #include "input/joystick-controller.hpp"
@@ -10,6 +11,7 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QJsonObject>
 #include <QPointer>
 #include <QRectF>
 #include <QTimer>
@@ -22,10 +24,12 @@ class QComboBox;
 class QDialog;
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QProgressBar;
 class QPushButton;
 class QSlider;
+class QSpinBox;
 class QTabWidget;
 
 namespace netdev {
@@ -41,6 +45,15 @@ public:
     ~PtzDockWidget() override;
 
     void selectCameraBySourceUuid(const QString &sourceUuid);
+
+    // Interfaz invocada desde ObsWebSocketBridge (hilo UI de Qt)
+    QImage currentDisplayedPanorama(PanoramaMeta &metaOut, bool &isKandaoLiveOut) const;
+    QJsonObject kandaoStatusJson() const;
+    void moveAbsoluteFromExternal(double pan, double tilt, double zoom);
+    void triggerHomeFromExternal();
+    void triggerStopFromExternal();
+    void gotoPresetByIdFromExternal(const QString &presetId);
+    void setAssistModeFromExternal(int modeIndex);
 
 private slots:
     void reloadCameras();
@@ -85,6 +98,17 @@ private slots:
     void onSavePresetClicked();
     void onRemovePresetClicked();
 
+    // Unified Console & Kandao 360 Live / Audio DOA
+    void onOpenSettingsClicked();
+    void onKandaoLiveToggled(bool enabled);
+    void onAssistModeChanged(int index);
+    void onKandaoLivePanoramaReady(const QImage &pano);
+    void onKandaoAudioUpdated(const KandaoAudioEvent &ev);
+    void onKandaoZoneSuggested(const KandaoAudioZone &zone);
+    void onKandaoZoneTriggered(const KandaoAudioZone &zone);
+    void onAudioZoneClicked(const QString &zoneId);
+    void onApplyKandaoSettingsClicked();
+
 private:
     void setupUi();
     void setControlsEnabled(bool enabled);
@@ -103,9 +127,12 @@ private:
                                       std::function<void(const QImage &)> cb);
     void recallSavedPreset(const SavedPtzPreset &preset);
     QPushButton *makeMoveButton(const QString &text, double zoomDir);
-    QWidget *createPanoramaTab(QWidget *parent);
-    QWidget *createJoystickTab(QWidget *parent);
-    QWidget *createPresetsTab(QWidget *parent);
+    void buildSettingsDialog();
+    QWidget *createKandaoSetupTab(QWidget *parent);
+    QWidget *createPanoramaSetupTab(QWidget *parent);
+    QWidget *createJoystickSetupTab(QWidget *parent);
+    void triggerZonePreset(const KandaoAudioZone &zone);
+    QString kandaoConfigFilePath() const;
 
     OnvifClient m_client;
     PanoramaStore m_store;
@@ -113,9 +140,13 @@ private:
     refcam::FovModel m_activeFov;
     PanoramaScanner m_scanner;
     JoystickController m_joystick;
+    KandaoClient m_kandao;
+    QString m_storageBaseDir;
 
     CameraPtzProfile m_activeProfile;
     QImage m_activePanoramaImage;
+    QImage m_kandaoLivePanoramaImage;
+    KandaoAudioEvent m_lastKandaoAudio;
     PtzPosition m_currentPos;
     bool m_hasCurrentPos = false;
     double m_targetPan = 0.0;
@@ -145,6 +176,24 @@ private:
     QLabel *m_emptyLabel = nullptr;
     QWidget *m_controlsContainer = nullptr;
     QTabWidget *m_tabs = nullptr;
+    QPushButton *m_settingsBtn = nullptr;
+    QCheckBox *m_kandaoLiveCheck = nullptr;
+    QComboBox *m_assistModeCombo = nullptr;
+    QPushButton *m_audioSuggestBtn = nullptr;
+    QString m_suggestedZoneId;
+    QDialog *m_settingsDialog = nullptr;
+
+    // Kandao setup controls inside Settings dialog
+    QLineEdit *m_kandaoUrlEdit = nullptr;
+    QLineEdit *m_kandaoCamLeftEdit = nullptr;
+    QLineEdit *m_kandaoCamRightEdit = nullptr;
+    QDoubleSpinBox *m_kandaoCropTopSpin = nullptr;
+    QDoubleSpinBox *m_kandaoCropBottomSpin = nullptr;
+    QDoubleSpinBox *m_kandaoFovSpin = nullptr;
+    QDoubleSpinBox *m_kandaoYawSpin = nullptr;
+    QSpinBox *m_kandaoHoldSpin = nullptr;
+    QSpinBox *m_kandaoCooldownSpin = nullptr;
+    QListWidget *m_kandaoZonesList = nullptr;
 
     // Panorama tab
     PanoramaViewWidget *m_panoramaView = nullptr;

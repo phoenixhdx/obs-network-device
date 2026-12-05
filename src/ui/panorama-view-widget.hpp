@@ -2,6 +2,7 @@
 
 #include "core/device-types.hpp"
 #include "refcam/fov-model.hpp"
+#include "core/kandao-client.hpp"
 
 #include <QImage>
 #include <QRectF>
@@ -26,6 +27,9 @@ public:
     void setMaxOpticalZoom(double maxOpticalZoom);
     // Measured PTZ field of view (optional): exact view rectangle and box-to-zoom.
     void setFovModel(const refcam::FovModel &model);
+    void setKandaoLiveMode(bool live);
+    void setAudioZones(const QVector<KandaoAudioZone> &zones, double yawOffsetDeg);
+    void setAudioDoa(double angleDeg, bool speaking, const QString &suggestedZoneId);
 
     bool hasPanorama() const { return !m_image.isNull() && m_meta.isValid(); }
     const PanoramaMeta &panoramaMeta() const { return m_meta; }
@@ -36,6 +40,7 @@ signals:
     void presetPinClicked(const QString &presetId);
     void savePresetRequested();
     void zoomRequested(int deltaSteps);
+    void audioZoneClicked(const QString &zoneId);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -78,6 +83,14 @@ private:
     QPointF m_dragCurrentWidget;
 
     int m_hoveredPinIndex = -1;
+
+    // Overlay de Kandao 360 Live + Zonas de audio + Radar DOA
+    bool m_kandaoLiveMode = false;
+    QVector<KandaoAudioZone> m_audioZones;
+    double m_yawOffsetDeg = 0.0;
+    double m_audioAngleDeg = 0.0;
+    bool m_audioSpeaking = false;
+    QString m_suggestedZoneId;
 };
 
 } // namespace netdev

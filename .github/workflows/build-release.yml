@@ -1,0 +1,164 @@
+name: Manual Build & Release (Windows / Linux / macOS)
+
+# Workflow 100% manual: solo corre cuando se dispara desde Actions -> Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: "Compilar Windows x64"
+        type: boolean
+        default: true
+      build_linux:
+        description: "Compilar Linux (Ubuntu x86_64)"
+        type: boolean
+        default: true
+      build_macos:
+        description: "Compilar macOS Universal"
+        type: boolean
+        default: true
+      create_release:
+        description: "Crear borrador de GitHub Release con los paquetes generados"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag del release (ej. v1.1.0, requerido si create_release=true)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    if: ${{ inputs.build_windows }}
+    name: Windows x64
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake windows-x64)
+        shell: pwsh
+        run: cmake --preset windows-x64
+
+      - name: Build (RelWithDebInfo)
+        shell: pwsh
+        run: cmake --build --preset windows-x64 --config RelWithDebInfo
+
+      - name: Run Unit Tests
+        shell: pwsh
+        run: ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure
+
+      - name: Install & Package ZIP
+        shell: pwsh
+        run: |
+          $stage = "dist/obs-network-device"
+          cmake --install build_x64 --config RelWithDebInfo --prefix $stage
+          $ver = if ("${{ inputs.release_tag }}" -ne "") { "${{ inputs.release_tag }}" } else { "dev" }
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Compress-Archive -Path $stage -DestinationPath "artifacts/obs-network-device-$ver-windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-network-device-windows-x64
+          path: artifacts/*.zip
+
+  build-linux:
+    if: ${{ inputs.build_linux }}
+    name: Linux (Ubuntu x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install OBS & Qt6 dependencies
+        run: |
+          sudo add-apt-repository -y ppa:obsproject/obs-studio
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libobs-dev qt6-base-dev libqt6xml6 libgl-dev
+
+      - name: Configure (CMake ubuntu-x86_64)
+        run: cmake --preset ubuntu-x86_64
+
+      - name: Build (RelWithDebInfo)
+        run: cmake --build --preset ubuntu-x86_64
+
+      - name: Run Unit Tests
+        run: ctest --test-dir build_x86_64 --output-on-failure
+
+      - name: Install & Package tar.gz
+        run: |
+          STAGE="dist/obs-network-device"
+          cmake --install build_x86_64 --prefix "$STAGE"
+          VER="${{ inputs.release_tag }}"
+          VER="${VER:-dev}"
+          mkdir -p artifacts
+          tar -czf "artifacts/obs-network-device-${VER}-linux-x86_64.tar.gz" -C dist obs-network-device
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-network-device-linux-x86_64
+          path: artifacts/*.tar.gz
+
+  build-macos:
+    if: ${{ inputs.build_macos }}
+    name: macOS Universal
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake macos)
+        run: cmake --preset macos
+
+      - name: Build (RelWithDebInfo)
+        run: cmake --build --preset macos --config RelWithDebInfo
+
+      - name: Run Unit Tests
+        run: ctest --test-dir build_macos -C RelWithDebInfo --output-on-failure
+
+      - name: Install & Package tar.gz
+        run: |
+          STAGE="dist/obs-network-device"
+          cmake --install build_macos --config RelWithDebInfo --prefix "$STAGE"
+          VER="${{ inputs.release_tag }}"
+          VER="${VER:-dev}"
+          mkdir -p artifacts
+          tar -czf "artifacts/obs-network-device-${VER}-macos-universal.tar.gz" -C dist obs-network-device
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-network-device-macos-universal
+          path: artifacts/*.tar.gz
+
+  publish-release:
+    if: ${{ always() && inputs.create_release && inputs.release_tag != '' }}
+    needs: [build-windows, build-linux, build-macos]
+    name: Publish Draft Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" release-files/* \
+            --draft \
+            --title "obs-network-device ${{ inputs.release_tag }}" \
+            --notes "Release compilado manualmente para Windows x64, Linux x86_64 y macOS Universal."

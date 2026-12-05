@@ -2,6 +2,7 @@
 
 #include "core/device-registry.hpp"
 #include "core/obs-frame-capture.hpp"
+#include "core/obs-websocket-bridge.hpp"
 #include "ui/panorama-scan-dialog.hpp"
 #include "ui/panorama-view-widget.hpp"
 #include "ui/virtual-joystick-widget.hpp"
@@ -26,6 +27,8 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSlider>
+#include <QSpinBox>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -69,8 +72,11 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
       m_store(storageBaseDir),
       m_refStore(QFileInfo(storageBaseDir).dir().filePath(QStringLiteral("reference")), storageBaseDir),
       m_scanner(&m_client, this),
-      m_joystick(this)
+      m_joystick(this),
+      m_kandao(this),
+      m_storageBaseDir(storageBaseDir)
 {
+    m_kandao.loadSettingsFromFile(kandaoConfigFilePath());
     m_wheelStopTimer.setSingleShot(true);
     m_wheelStopTimer.setInterval(240);
     connect(&m_wheelStopTimer, &QTimer::timeout, this, &PtzDockWidget::sendStop);
@@ -110,12 +116,28 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
                 }
             });
 
+    connect(&m_kandao, &KandaoClient::livePanoramaReady,
+            this, &PtzDockWidget::onKandaoLivePanoramaReady);
+    connect(&m_kandao, &KandaoClient::audioAngleUpdated,
+            this, &PtzDockWidget::onKandaoAudioUpdated);
+    connect(&m_kandao, &KandaoClient::zoneSuggested,
+            this, &PtzDockWidget::onKandaoZoneSuggested);
+    connect(&m_kandao, &KandaoClient::zoneTriggered,
+            this, &PtzDockWidget::onKandaoZoneTriggered);
+    connect(&m_kandao, &KandaoClient::connectionStatusChanged,
+            this, [this](const QString &status) {
+                if (m_statusLabel) {
+                    m_statusLabel->setText(status);
+                }
+            });
+
     onRefreshJoysticksClicked();
     reloadCameras();
 }
 
 PtzDockWidget::~PtzDockWidget()
 {
+    m_kandao.stopLive();
     if (m_scanner.isRunning()) {
         m_scanner.cancelScan();
     }
@@ -131,6 +153,7 @@ void PtzDockWidget::setupUi()
     root->setContentsMargins(8, 8, 8, 8);
     root->setSpacing(6);
 
+    // Barra superior unificada de operacion
     auto *camRow = new QHBoxLayout();
     m_cameraCombo = new QComboBox(this);
     m_followSceneCheck = new QCheckBox(QStringLiteral("Seguir escena"), this);
@@ -141,30 +164,136 @@ void PtzDockWidget::setupUi()
     m_refreshPosBtn = new QPushButton(QStringLiteral("↻"), this);
     m_refreshPosBtn->setToolTip(QStringLiteral("Actualizar posicion PTZ actual"));
     m_refreshPosBtn->setMaximumWidth(32);
+    m_settingsBtn = new QPushButton(QStringLiteral("⚙ Configurar"), this);
+    m_settingsBtn->setToolTip(QStringLiteral("Abrir configuracion de Kandao 360°, panoramica, zonas y joystick"));
 
     camRow->addWidget(m_cameraCombo, 1);
     camRow->addWidget(m_followSceneCheck);
     camRow->addWidget(m_homeBtn);
     camRow->addWidget(m_refreshPosBtn);
+    camRow->addWidget(m_settingsBtn);
     root->addLayout(camRow);
 
+    // Barra rapida de Kandao 360 Live & Asistente de Audio
+    auto *kandaoRow = new QHBoxLayout();
+    m_kandaoLiveCheck = new QCheckBox(QStringLiteral("Kandao 360° Live"), this);
+    m_assistModeCombo = new QComboBox(this);
+    m_assistModeCombo->addItem(QStringLiteral("Audio: Manual"), static_cast<int>(KandaoAssistMode::Manual));
+    m_assistModeCombo->addItem(QStringLiteral("Audio: Asistido"), static_cast<int>(KandaoAssistMode::Assisted));
+    m_assistModeCombo->addItem(QStringLiteral("Audio: Auto PTZ"), static_cast<int>(KandaoAssistMode::Auto));
+    m_assistModeCombo->setCurrentIndex(static_cast<int>(m_kandao.settings().assistMode));
+
+    m_audioSuggestBtn = new QPushButton(this);
+    m_audioSuggestBtn->setVisible(false);
+    m_audioSuggestBtn->setStyleSheet(QStringLiteral("background:#16a34a;color:#ffffff;font-weight:600;padding:4px 10px;border-radius:6px;"));
+
+    kandaoRow->addWidget(m_kandaoLiveCheck);
+    kandaoRow->addWidget(m_assistModeCombo);
+    kandaoRow->addWidget(m_audioSuggestBtn, 1);
+    root->addLayout(kandaoRow);
+
     m_emptyLabel = new QLabel(
-        QStringLiteral("Agrega una fuente 'Dispositivo de red' con soporte PTZ para controlarla desde aqui."),
+        QStringLiteral("Agrega una fuente 'Dispositivo de red' con soporte PTZ o activa 'Kandao 360° Live'."),
         this);
     m_emptyLabel->setWordWrap(true);
     m_emptyLabel->setAlignment(Qt::AlignCenter);
     root->addWidget(m_emptyLabel);
 
+    // Consola unica de operacion: Panorama arriba + (Presets | Joystick) abajo
     m_controlsContainer = new QWidget(this);
     auto *ctrlLayout = new QVBoxLayout(m_controlsContainer);
     ctrlLayout->setContentsMargins(0, 0, 0, 0);
     ctrlLayout->setSpacing(6);
 
-    m_tabs = new QTabWidget(m_controlsContainer);
-    m_tabs->addTab(createPanoramaTab(m_tabs), QStringLiteral("Panoramica"));
-    m_tabs->addTab(createJoystickTab(m_tabs), QStringLiteral("Joystick"));
-    m_tabs->addTab(createPresetsTab(m_tabs), QStringLiteral("Presets"));
-    ctrlLayout->addWidget(m_tabs, 1);
+    auto *mainSplitter = new QSplitter(Qt::Vertical, m_controlsContainer);
+
+    // 1) Panel superior: Panorama en vivo / PTZ
+    auto *topPane = new QWidget(mainSplitter);
+    auto *topLayout = new QVBoxLayout(topPane);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(4);
+
+    m_panoramaView = new PanoramaViewWidget(topPane);
+    m_panoramaView->setMinimumHeight(140);
+    topLayout->addWidget(m_panoramaView, 1);
+
+    m_scanPanel = new QWidget(topPane);
+    m_scanPanel->setVisible(false);
+    auto *scanLayout = new QHBoxLayout(m_scanPanel);
+    scanLayout->setContentsMargins(0, 0, 0, 0);
+    scanLayout->setSpacing(6);
+    m_scanThumbLabel = new QLabel(m_scanPanel);
+    m_scanThumbLabel->setFixedSize(64, 36);
+    m_scanThumbLabel->setScaledContents(true);
+    m_scanThumbLabel->setStyleSheet(QStringLiteral("background: #111827; border: 1px solid #374151;"));
+    auto *scanMidCol = new QVBoxLayout();
+    m_scanStatusLabel = new QLabel(QStringLiteral("Escaneando..."), m_scanPanel);
+    m_scanProgress = new QProgressBar(m_scanPanel);
+    m_scanProgress->setRange(0, 15);
+    m_scanProgress->setMaximumHeight(10);
+    scanMidCol->addWidget(m_scanStatusLabel);
+    scanMidCol->addWidget(m_scanProgress);
+    m_cancelScanBtn = new QPushButton(QStringLiteral("Cancelar"), m_scanPanel);
+    scanLayout->addWidget(m_scanThumbLabel);
+    scanLayout->addLayout(scanMidCol, 1);
+    scanLayout->addWidget(m_cancelScanBtn);
+    topLayout->addWidget(m_scanPanel);
+
+    // 2) Panel inferior: Presets visuales (izq) + Joystick y Zoom (der)
+    auto *bottomPane = new QWidget(mainSplitter);
+    auto *bottomLayout = new QHBoxLayout(bottomPane);
+    bottomLayout->setContentsMargins(0, 0, 0, 0);
+    bottomLayout->setSpacing(8);
+
+    // Izquierda: Presets visuales clicables
+    auto *presetsCol = new QVBoxLayout();
+    presetsCol->setSpacing(4);
+    m_visualPresetsList = new QListWidget(bottomPane);
+    m_visualPresetsList->setViewMode(QListView::IconMode);
+    m_visualPresetsList->setResizeMode(QListView::Adjust);
+    m_visualPresetsList->setMovement(QListView::Static);
+    m_visualPresetsList->setWordWrap(true);
+    m_visualPresetsList->setIconSize(QSize(96, 54));
+    m_visualPresetsList->setGridSize(QSize(110, 86));
+    m_visualPresetsList->setMinimumHeight(105);
+    presetsCol->addWidget(m_visualPresetsList, 1);
+
+    auto *visBtnRow = new QHBoxLayout();
+    auto *saveVisBtn = new QPushButton(QStringLiteral("+ Guardar"), bottomPane);
+    auto *gotoVisBtn = new QPushButton(QStringLiteral("Ir"), bottomPane);
+    auto *delVisBtn = new QPushButton(QStringLiteral("Borrar"), bottomPane);
+    visBtnRow->addWidget(saveVisBtn);
+    visBtnRow->addWidget(gotoVisBtn);
+    visBtnRow->addWidget(delVisBtn);
+    presetsCol->addLayout(visBtnRow);
+    bottomLayout->addLayout(presetsCol, 3);
+
+    // Derecha: Joystick compacto + Zoom + Velocidad
+    auto *joyCol = new QVBoxLayout();
+    joyCol->setSpacing(4);
+    m_virtualJoystick = new VirtualJoystickWidget(bottomPane);
+    m_virtualJoystick->setMaximumSize(140, 140);
+    joyCol->addWidget(m_virtualJoystick, 1, Qt::AlignCenter);
+
+    auto *zoomRow = new QHBoxLayout();
+    zoomRow->addWidget(makeMoveButton(QStringLiteral("Zoom −"), -1.0));
+    zoomRow->addWidget(makeMoveButton(QStringLiteral("Zoom +"), 1.0));
+    joyCol->addLayout(zoomRow);
+
+    auto *speedRow = new QHBoxLayout();
+    m_speedSlider = new QSlider(Qt::Horizontal, bottomPane);
+    m_speedSlider->setRange(10, 100);
+    m_speedSlider->setValue(55);
+    m_speedValueLabel = new QLabel(QStringLiteral("55%"), bottomPane);
+    m_speedValueLabel->setMinimumWidth(34);
+    speedRow->addWidget(m_speedSlider, 1);
+    speedRow->addWidget(m_speedValueLabel);
+    joyCol->addLayout(speedRow);
+    bottomLayout->addLayout(joyCol, 2);
+
+    mainSplitter->setStretchFactor(0, 3);
+    mainSplitter->setStretchFactor(1, 2);
+    ctrlLayout->addWidget(mainSplitter, 1);
 
     root->addWidget(m_controlsContainer, 1);
 
@@ -177,73 +306,23 @@ void PtzDockWidget::setupUi()
     footerRow->addWidget(m_coordsLabel);
     root->addLayout(footerRow);
 
+    // Construir el dialogo unificado de configuracion (oculto hasta pulsar Configurar)
+    buildSettingsDialog();
+
     connect(m_cameraCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &PtzDockWidget::onCameraSelectionChanged);
     connect(m_homeBtn, &QPushButton::clicked, this, &PtzDockWidget::onHomeClicked);
     connect(m_refreshPosBtn, &QPushButton::clicked, this, &PtzDockWidget::onRefreshPositionClicked);
-}
+    connect(m_settingsBtn, &QPushButton::clicked, this, &PtzDockWidget::onOpenSettingsClicked);
+    connect(m_kandaoLiveCheck, &QCheckBox::toggled, this, &PtzDockWidget::onKandaoLiveToggled);
+    connect(m_assistModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &PtzDockWidget::onAssistModeChanged);
+    connect(m_audioSuggestBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_suggestedZoneId.isEmpty()) {
+            onAudioZoneClicked(m_suggestedZoneId);
+        }
+    });
 
-QWidget *PtzDockWidget::createPanoramaTab(QWidget *parent)
-{
-    auto *tab = new QWidget(parent);
-    auto *layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(4, 6, 4, 4);
-    layout->setSpacing(6);
-
-    m_panoramaView = new PanoramaViewWidget(tab);
-    layout->addWidget(m_panoramaView, 1);
-
-    m_scanPanel = new QWidget(tab);
-    m_scanPanel->setVisible(false);
-    auto *scanLayout = new QHBoxLayout(m_scanPanel);
-    scanLayout->setContentsMargins(0, 0, 0, 0);
-    scanLayout->setSpacing(6);
-
-    m_scanThumbLabel = new QLabel(m_scanPanel);
-    m_scanThumbLabel->setFixedSize(64, 36);
-    m_scanThumbLabel->setScaledContents(true);
-    m_scanThumbLabel->setStyleSheet(QStringLiteral("background: #111827; border: 1px solid #374151;"));
-
-    auto *scanMidCol = new QVBoxLayout();
-    m_scanStatusLabel = new QLabel(QStringLiteral("Escaneando..."), m_scanPanel);
-    m_scanProgress = new QProgressBar(m_scanPanel);
-    m_scanProgress->setRange(0, 15);
-    m_scanProgress->setMaximumHeight(10);
-    scanMidCol->addWidget(m_scanStatusLabel);
-    scanMidCol->addWidget(m_scanProgress);
-
-    m_cancelScanBtn = new QPushButton(QStringLiteral("Cancelar"), m_scanPanel);
-    scanLayout->addWidget(m_scanThumbLabel);
-    scanLayout->addLayout(scanMidCol, 1);
-    scanLayout->addWidget(m_cancelScanBtn);
-    layout->addWidget(m_scanPanel);
-
-    auto *actionRow = new QHBoxLayout();
-    m_capturePanoBtn = new QPushButton(QStringLiteral("Capturar panoramica..."), tab);
-    auto *savePointBtn = new QPushButton(QStringLiteral("Guardar punto actual"), tab);
-    m_bigViewBtn = new QPushButton(QStringLiteral("Ventana grande"), tab);
-    actionRow->addWidget(m_capturePanoBtn);
-    actionRow->addWidget(savePointBtn);
-    actionRow->addWidget(m_bigViewBtn);
-    layout->addLayout(actionRow);
-
-    auto *zoomRow = new QHBoxLayout();
-    zoomRow->addWidget(makeMoveButton(QStringLiteral("Zoom -"), -1.0));
-    zoomRow->addWidget(makeMoveButton(QStringLiteral("Zoom +"), 1.0));
-    zoomRow->addWidget(new QLabel(QStringLiteral("Zoom opt:"), tab));
-    m_maxOpticalZoomSpin = new QDoubleSpinBox(tab);
-    m_maxOpticalZoomSpin->setRange(2.0, 40.0);
-    m_maxOpticalZoomSpin->setDecimals(0);
-    m_maxOpticalZoomSpin->setSingleStep(1.0);
-    m_maxOpticalZoomSpin->setSuffix(QStringLiteral("x"));
-    m_maxOpticalZoomSpin->setValue(12.0);
-    m_maxOpticalZoomSpin->setToolTip(
-        QStringLiteral("Zoom optico maximo de la camara para calibrar el encuadre por cuadro (ej. 12x en Polycom MPTZ-9)."));
-    zoomRow->addWidget(m_maxOpticalZoomSpin);
-    layout->addLayout(zoomRow);
-
-    connect(m_maxOpticalZoomSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-            this, &PtzDockWidget::onMaxOpticalZoomChanged);
     connect(m_panoramaView, &PanoramaViewWidget::pointClicked,
             this, &PtzDockWidget::onPanoramaPointClicked);
     connect(m_panoramaView, &PanoramaViewWidget::areaSelected,
@@ -254,50 +333,233 @@ QWidget *PtzDockWidget::createPanoramaTab(QWidget *parent)
             this, &PtzDockWidget::onSaveVisualPresetClicked);
     connect(m_panoramaView, &PanoramaViewWidget::zoomRequested,
             this, &PtzDockWidget::onPanoramaZoomRequested);
-
-    connect(m_capturePanoBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onCapturePanoramaClicked);
+    connect(m_panoramaView, &PanoramaViewWidget::audioZoneClicked,
+            this, &PtzDockWidget::onAudioZoneClicked);
     connect(m_cancelScanBtn, &QPushButton::clicked,
             this, &PtzDockWidget::onCancelScanClicked);
-    connect(savePointBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onSaveVisualPresetClicked);
-    connect(m_bigViewBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onOpenBigPanoramaClicked);
+
+    connect(m_visualPresetsList, &QListWidget::itemClicked,
+            this, [this](QListWidgetItem *) { onGotoVisualPresetClicked(); });
+    connect(saveVisBtn, &QPushButton::clicked, this, &PtzDockWidget::onSaveVisualPresetClicked);
+    connect(gotoVisBtn, &QPushButton::clicked, this, &PtzDockWidget::onGotoVisualPresetClicked);
+    connect(delVisBtn, &QPushButton::clicked, this, &PtzDockWidget::onDeleteVisualPresetClicked);
+
+    connect(m_virtualJoystick, &VirtualJoystickWidget::moved,
+            this, &PtzDockWidget::onVirtualJoystickMoved);
+    connect(m_virtualJoystick, &VirtualJoystickWidget::released,
+            this, &PtzDockWidget::onVirtualJoystickReleased);
+    connect(m_speedSlider, &QSlider::valueChanged,
+            this, &PtzDockWidget::onSpeedChanged);
+}
+
+void PtzDockWidget::buildSettingsDialog()
+{
+    m_settingsDialog = new QDialog(this);
+    m_settingsDialog->setWindowTitle(QStringLiteral("Configuracion - Consola PTZ & Kandao 360°"));
+    m_settingsDialog->resize(520, 440);
+
+    auto *dlgLayout = new QVBoxLayout(m_settingsDialog);
+    m_tabs = new QTabWidget(m_settingsDialog);
+    m_tabs->addTab(createKandaoSetupTab(m_tabs), QStringLiteral("Kandao 360° & Audio"));
+    m_tabs->addTab(createPanoramaSetupTab(m_tabs), QStringLiteral("Panoramica & ONVIF"));
+    m_tabs->addTab(createJoystickSetupTab(m_tabs), QStringLiteral("Joystick & Ejes"));
+    dlgLayout->addWidget(m_tabs, 1);
+
+    auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), m_settingsDialog);
+    connect(closeBtn, &QPushButton::clicked, m_settingsDialog, &QDialog::accept);
+    dlgLayout->addWidget(closeBtn, 0, Qt::AlignRight);
+}
+
+QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
+{
+    auto *tab = new QWidget(parent);
+    auto *layout = new QVBoxLayout(tab);
+    layout->setSpacing(6);
+
+    const KandaoSettings &ks = m_kandao.settings();
+
+    auto *urlRow = new QHBoxLayout();
+    urlRow->addWidget(new QLabel(QStringLiteral("URL Kandao:"), tab));
+    m_kandaoUrlEdit = new QLineEdit(ks.baseUrl, tab);
+    urlRow->addWidget(m_kandaoUrlEdit, 1);
+    layout->addLayout(urlRow);
+
+    auto *lensRow = new QHBoxLayout();
+    lensRow->addWidget(new QLabel(QStringLiteral("Lente Izq:"), tab));
+    m_kandaoCamLeftEdit = new QLineEdit(ks.camLeftId, tab);
+    m_kandaoCamLeftEdit->setMaximumWidth(50);
+    lensRow->addWidget(m_kandaoCamLeftEdit);
+    lensRow->addWidget(new QLabel(QStringLiteral("Lente Der:"), tab));
+    m_kandaoCamRightEdit = new QLineEdit(ks.camRightId, tab);
+    m_kandaoCamRightEdit->setMaximumWidth(50);
+    lensRow->addWidget(m_kandaoCamRightEdit);
+    lensRow->addStretch();
+    layout->addLayout(lensRow);
+
+    auto *calibRow = new QHBoxLayout();
+    calibRow->addWidget(new QLabel(QStringLiteral("Recorte Sup:"), tab));
+    m_kandaoCropTopSpin = new QDoubleSpinBox(tab);
+    m_kandaoCropTopSpin->setRange(0.0, 0.45);
+    m_kandaoCropTopSpin->setSingleStep(0.05);
+    m_kandaoCropTopSpin->setValue(ks.calibration.cropTop);
+    calibRow->addWidget(m_kandaoCropTopSpin);
+
+    calibRow->addWidget(new QLabel(QStringLiteral("Inf:"), tab));
+    m_kandaoCropBottomSpin = new QDoubleSpinBox(tab);
+    m_kandaoCropBottomSpin->setRange(0.0, 0.45);
+    m_kandaoCropBottomSpin->setSingleStep(0.05);
+    m_kandaoCropBottomSpin->setValue(ks.calibration.cropBottom);
+    calibRow->addWidget(m_kandaoCropBottomSpin);
+
+    calibRow->addWidget(new QLabel(QStringLiteral("FOV:"), tab));
+    m_kandaoFovSpin = new QDoubleSpinBox(tab);
+    m_kandaoFovSpin->setRange(160.0, 230.0);
+    m_kandaoFovSpin->setValue(ks.calibration.fovDeg);
+    calibRow->addWidget(m_kandaoFovSpin);
+
+    calibRow->addWidget(new QLabel(QStringLiteral("Yaw:"), tab));
+    m_kandaoYawSpin = new QDoubleSpinBox(tab);
+    m_kandaoYawSpin->setRange(0.0, 359.0);
+    m_kandaoYawSpin->setValue(ks.calibration.yawOffsetDeg);
+    calibRow->addWidget(m_kandaoYawSpin);
+    layout->addLayout(calibRow);
+
+    auto *timingRow = new QHBoxLayout();
+    timingRow->addWidget(new QLabel(QStringLiteral("Hold voz (ms):"), tab));
+    m_kandaoHoldSpin = new QSpinBox(tab);
+    m_kandaoHoldSpin->setRange(100, 5000);
+    m_kandaoHoldSpin->setSingleStep(100);
+    m_kandaoHoldSpin->setValue(ks.holdMs);
+    timingRow->addWidget(m_kandaoHoldSpin);
+    timingRow->addWidget(new QLabel(QStringLiteral("Cooldown (ms):"), tab));
+    m_kandaoCooldownSpin = new QSpinBox(tab);
+    m_kandaoCooldownSpin->setRange(500, 15000);
+    m_kandaoCooldownSpin->setSingleStep(250);
+    m_kandaoCooldownSpin->setValue(ks.cooldownMs);
+    timingRow->addWidget(m_kandaoCooldownSpin);
+    layout->addLayout(timingRow);
+
+    layout->addWidget(new QLabel(QStringLiteral("Zonas de audio (doble clic para asignar el preset visual seleccionado):"), tab));
+    m_kandaoZonesList = new QListWidget(tab);
+    for (const auto &z : ks.zones) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  [%2° - %3°] -> Preset: %4")
+                .arg(z.name)
+                .arg(z.startAngleDeg, 0, 'f', 0)
+                .arg(z.endAngleDeg, 0, 'f', 0)
+                .arg(z.targetPresetId.isEmpty() ? QStringLiteral("(sin asignar)") : z.targetPresetId),
+            m_kandaoZonesList);
+        item->setData(Qt::UserRole, z.id);
+    }
+    layout->addWidget(m_kandaoZonesList, 1);
+
+    connect(m_kandaoZonesList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (!item || !m_visualPresetsList || !m_visualPresetsList->currentItem()) {
+            if (m_statusLabel) {
+                m_statusLabel->setText(QStringLiteral("Selecciona primero un preset visual en la consola para asignarlo a la zona."));
+            }
+            return;
+        }
+        const QString zoneId = item->data(Qt::UserRole).toString();
+        const QString presetId = m_visualPresetsList->currentItem()->data(Qt::UserRole).toString();
+        PtzCameraEntry cam;
+        currentCamera(cam);
+        KandaoSettings ksCur = m_kandao.settings();
+        for (auto &z : ksCur.zones) {
+            if (z.id == zoneId) {
+                z.targetPresetId = presetId;
+                z.targetCameraUuid = cam.sourceUuid;
+                item->setText(QStringLiteral("%1  [%2° - %3°] -> Preset: %4")
+                                  .arg(z.name)
+                                  .arg(z.startAngleDeg, 0, 'f', 0)
+                                  .arg(z.endAngleDeg, 0, 'f', 0)
+                                  .arg(presetId));
+                break;
+            }
+        }
+        m_kandao.setSettings(ksCur);
+        m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+        m_panoramaView->setAudioZones(ksCur.zones, ksCur.calibration.yawOffsetDeg);
+    });
+
+    auto *applyBtn = new QPushButton(QStringLiteral("Guardar y aplicar configuracion Kandao"), tab);
+    connect(applyBtn, &QPushButton::clicked, this, &PtzDockWidget::onApplyKandaoSettingsClicked);
+    layout->addWidget(applyBtn);
 
     return tab;
 }
 
-QWidget *PtzDockWidget::createJoystickTab(QWidget *parent)
+QWidget *PtzDockWidget::createPanoramaSetupTab(QWidget *parent)
 {
     auto *tab = new QWidget(parent);
     auto *layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(4, 6, 4, 4);
     layout->setSpacing(6);
 
-    auto *joyRow = new QHBoxLayout();
-    m_virtualJoystick = new VirtualJoystickWidget(tab);
-    joyRow->addWidget(m_virtualJoystick, 1);
+    auto *panoRow = new QHBoxLayout();
+    m_capturePanoBtn = new QPushButton(QStringLiteral("Capturar panoramica PTZ..."), tab);
+    m_bigViewBtn = new QPushButton(QStringLiteral("Ventana grande"), tab);
+    panoRow->addWidget(m_capturePanoBtn);
+    panoRow->addWidget(m_bigViewBtn);
+    layout->addLayout(panoRow);
 
-    auto *sideCol = new QVBoxLayout();
-    sideCol->addWidget(makeMoveButton(QStringLiteral("Zoom +"), 1.0));
-    sideCol->addWidget(makeMoveButton(QStringLiteral("Zoom -"), -1.0));
-    auto *homeBtn2 = new QPushButton(QStringLiteral("Home"), tab);
-    connect(homeBtn2, &QPushButton::clicked, this, &PtzDockWidget::onHomeClicked);
-    sideCol->addWidget(homeBtn2);
-    sideCol->addStretch();
-    joyRow->addLayout(sideCol);
-    layout->addLayout(joyRow);
+    auto *zoomRow = new QHBoxLayout();
+    zoomRow->addWidget(new QLabel(QStringLiteral("Zoom optico max:"), tab));
+    m_maxOpticalZoomSpin = new QDoubleSpinBox(tab);
+    m_maxOpticalZoomSpin->setRange(2.0, 40.0);
+    m_maxOpticalZoomSpin->setDecimals(0);
+    m_maxOpticalZoomSpin->setSingleStep(1.0);
+    m_maxOpticalZoomSpin->setSuffix(QStringLiteral("x"));
+    m_maxOpticalZoomSpin->setValue(12.0);
+    zoomRow->addWidget(m_maxOpticalZoomSpin);
+    zoomRow->addStretch();
+    layout->addLayout(zoomRow);
 
-    auto *speedRow = new QHBoxLayout();
-    m_speedSlider = new QSlider(Qt::Horizontal, tab);
-    m_speedSlider->setRange(10, 100);
-    m_speedSlider->setValue(55);
-    m_speedValueLabel = new QLabel(QStringLiteral("55%"), tab);
-    m_speedValueLabel->setMinimumWidth(36);
-    speedRow->addWidget(new QLabel(QStringLiteral("Velocidad:"), tab));
-    speedRow->addWidget(m_speedSlider, 1);
-    speedRow->addWidget(m_speedValueLabel);
-    layout->addLayout(speedRow);
+    auto *visEditRow = new QHBoxLayout();
+    auto *photoBtn = new QPushButton(QStringLiteral("Actualizar foto preset"), tab);
+    auto *renBtn = new QPushButton(QStringLiteral("Renombrar preset"), tab);
+    visEditRow->addWidget(photoBtn);
+    visEditRow->addWidget(renBtn);
+    layout->addLayout(visEditRow);
+
+    auto *camPresetsGroup = new QGroupBox(QStringLiteral("Presets internos de la camara (ONVIF)"), tab);
+    auto *camPresetsLayout = new QVBoxLayout(camPresetsGroup);
+    m_presetsList = new QListWidget(camPresetsGroup);
+    camPresetsLayout->addWidget(m_presetsList, 1);
+
+    auto *presetBtnRow = new QHBoxLayout();
+    auto *gotoBtn = new QPushButton(QStringLiteral("Ir"), camPresetsGroup);
+    auto *saveBtn = new QPushButton(QStringLiteral("Guardar"), camPresetsGroup);
+    auto *removeBtn = new QPushButton(QStringLiteral("Borrar"), camPresetsGroup);
+    auto *reloadBtn = new QPushButton(QStringLiteral("↻"), camPresetsGroup);
+    reloadBtn->setMaximumWidth(32);
+    presetBtnRow->addWidget(gotoBtn);
+    presetBtnRow->addWidget(saveBtn);
+    presetBtnRow->addWidget(removeBtn);
+    presetBtnRow->addWidget(reloadBtn);
+    camPresetsLayout->addLayout(presetBtnRow);
+    layout->addWidget(camPresetsGroup, 1);
+
+    connect(m_maxOpticalZoomSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, &PtzDockWidget::onMaxOpticalZoomChanged);
+    connect(m_capturePanoBtn, &QPushButton::clicked, this, &PtzDockWidget::onCapturePanoramaClicked);
+    connect(m_bigViewBtn, &QPushButton::clicked, this, &PtzDockWidget::onOpenBigPanoramaClicked);
+    connect(photoBtn, &QPushButton::clicked, this, &PtzDockWidget::onUpdateVisualPresetPhotoClicked);
+    connect(renBtn, &QPushButton::clicked, this, &PtzDockWidget::onRenameVisualPresetClicked);
+    connect(gotoBtn, &QPushButton::clicked, this, &PtzDockWidget::onGotoPresetClicked);
+    connect(saveBtn, &QPushButton::clicked, this, &PtzDockWidget::onSavePresetClicked);
+    connect(removeBtn, &QPushButton::clicked, this, &PtzDockWidget::onRemovePresetClicked);
+    connect(reloadBtn, &QPushButton::clicked, this, &PtzDockWidget::onLoadPresetsClicked);
+    connect(m_presetsList, &QListWidget::itemDoubleClicked,
+            this, [this](QListWidgetItem *) { onGotoPresetClicked(); });
+
+    return tab;
+}
+
+QWidget *PtzDockWidget::createJoystickSetupTab(QWidget *parent)
+{
+    auto *tab = new QWidget(parent);
+    auto *layout = new QVBoxLayout(tab);
+    layout->setSpacing(6);
 
     auto *invRow = new QHBoxLayout();
     m_invertPanCheck = new QCheckBox(QStringLiteral("Invertir Pan"), tab);
@@ -313,7 +575,6 @@ QWidget *PtzDockWidget::createJoystickTab(QWidget *parent)
     m_joystickCombo = new QComboBox(hwGroup);
     auto *refreshJoyBtn = new QPushButton(QStringLiteral("↻"), hwGroup);
     refreshJoyBtn->setMaximumWidth(32);
-    refreshJoyBtn->setToolTip(QStringLiteral("Buscar joysticks o gamepads conectados"));
     devRow->addWidget(m_joystickCombo, 1);
     devRow->addWidget(refreshJoyBtn);
     hwLayout->addLayout(devRow);
@@ -322,100 +583,210 @@ QWidget *PtzDockWidget::createJoystickTab(QWidget *parent)
     m_joystickStatusLabel->setWordWrap(true);
     hwLayout->addWidget(m_joystickStatusLabel);
     layout->addWidget(hwGroup);
+    layout->addStretch();
 
-    connect(m_virtualJoystick, &VirtualJoystickWidget::moved,
-            this, &PtzDockWidget::onVirtualJoystickMoved);
-    connect(m_virtualJoystick, &VirtualJoystickWidget::released,
-            this, &PtzDockWidget::onVirtualJoystickReleased);
-    connect(m_speedSlider, &QSlider::valueChanged,
-            this, &PtzDockWidget::onSpeedChanged);
-    connect(m_invertPanCheck, &QCheckBox::toggled,
-            this, &PtzDockWidget::onInvertAxisToggled);
-    connect(m_invertTiltCheck, &QCheckBox::toggled,
-            this, &PtzDockWidget::onInvertAxisToggled);
+    connect(m_invertPanCheck, &QCheckBox::toggled, this, &PtzDockWidget::onInvertAxisToggled);
+    connect(m_invertTiltCheck, &QCheckBox::toggled, this, &PtzDockWidget::onInvertAxisToggled);
     connect(m_joystickCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &PtzDockWidget::onJoystickDeviceChanged);
-    connect(refreshJoyBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onRefreshJoysticksClicked);
+    connect(refreshJoyBtn, &QPushButton::clicked, this, &PtzDockWidget::onRefreshJoysticksClicked);
 
     return tab;
 }
 
-QWidget *PtzDockWidget::createPresetsTab(QWidget *parent)
+QString PtzDockWidget::kandaoConfigFilePath() const
 {
-    auto *tab = new QWidget(parent);
-    auto *layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(4, 6, 4, 4);
-    layout->setSpacing(6);
+    return m_storageBaseDir + QStringLiteral("/kandao_config.json");
+}
 
-    auto *visualGroup = new QGroupBox(QStringLiteral("Vistas guardadas con imagen y PTZ"), tab);
-    auto *visualLayout = new QVBoxLayout(visualGroup);
+void PtzDockWidget::onOpenSettingsClicked()
+{
+    if (m_settingsDialog) {
+        m_settingsDialog->show();
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+    }
+}
 
-    m_visualPresetsList = new QListWidget(visualGroup);
-    m_visualPresetsList->setViewMode(QListView::IconMode);
-    m_visualPresetsList->setResizeMode(QListView::Adjust);
-    m_visualPresetsList->setMovement(QListView::Static);
-    m_visualPresetsList->setWordWrap(true);
-    m_visualPresetsList->setIconSize(QSize(120, 68));
-    m_visualPresetsList->setGridSize(QSize(134, 108));
-    m_visualPresetsList->setMinimumHeight(130);
-    visualLayout->addWidget(m_visualPresetsList, 1);
+void PtzDockWidget::onKandaoLiveToggled(bool enabled)
+{
+    m_panoramaView->setKandaoLiveMode(enabled);
+    m_panoramaView->setAudioZones(m_kandao.settings().zones, m_kandao.settings().calibration.yawOffsetDeg);
+    if (enabled) {
+        m_controlsContainer->setVisible(true);
+        m_emptyLabel->setVisible(false);
+        m_kandao.startLive();
+        if (m_statusLabel) {
+            m_statusLabel->setText(QStringLiteral("Kandao 360° Live activo (%1)").arg(m_kandao.settings().baseUrl));
+        }
+    } else {
+        m_kandao.stopLive();
+        m_audioSuggestBtn->setVisible(false);
+        syncPanoramaViews();
+    }
+}
 
-    auto *visBtnRow1 = new QHBoxLayout();
-    auto *saveVisBtn = new QPushButton(QStringLiteral("+ Guardar vista"), visualGroup);
-    auto *gotoVisBtn = new QPushButton(QStringLiteral("Ir"), visualGroup);
-    auto *photoBtn = new QPushButton(QStringLiteral("Actualizar foto"), visualGroup);
-    auto *renBtn = new QPushButton(QStringLiteral("Renombrar"), visualGroup);
-    auto *delVisBtn = new QPushButton(QStringLiteral("Borrar"), visualGroup);
-    visBtnRow1->addWidget(saveVisBtn);
-    visBtnRow1->addWidget(gotoVisBtn);
-    visBtnRow1->addWidget(photoBtn);
-    visBtnRow1->addWidget(renBtn);
-    visBtnRow1->addWidget(delVisBtn);
-    visualLayout->addLayout(visBtnRow1);
-    layout->addWidget(visualGroup, 2);
+void PtzDockWidget::onAssistModeChanged(int index)
+{
+    KandaoSettings ks = m_kandao.settings();
+    ks.assistMode = static_cast<KandaoAssistMode>(std::clamp(index, 0, 2));
+    m_kandao.setSettings(ks);
+    m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+    if (ks.assistMode != KandaoAssistMode::Assisted) {
+        m_audioSuggestBtn->setVisible(false);
+    }
+}
 
-    auto *camPresetsGroup = new QGroupBox(QStringLiteral("Presets internos de la camara (ONVIF)"), tab);
-    auto *camPresetsLayout = new QVBoxLayout(camPresetsGroup);
-    m_presetsList = new QListWidget(camPresetsGroup);
-    m_presetsList->setMaximumHeight(95);
-    camPresetsLayout->addWidget(m_presetsList);
+void PtzDockWidget::onKandaoLivePanoramaReady(const QImage &pano)
+{
+    if (!m_kandaoLiveCheck || !m_kandaoLiveCheck->isChecked() || pano.isNull()) return;
+    m_kandaoLivePanoramaImage = pano;
+    PanoramaMeta meta;
+    meta.width = pano.width();
+    meta.height = pano.height();
+    meta.panMin = -1.0;
+    meta.panMax = 1.0;
+    meta.tiltMin = -0.5;
+    meta.tiltMax = 0.5;
+    m_panoramaView->setPanorama(pano, meta);
+    if (m_bigPanoramaView) {
+        m_bigPanoramaView->setKandaoLiveMode(true);
+        m_bigPanoramaView->setAudioZones(m_kandao.settings().zones, m_kandao.settings().calibration.yawOffsetDeg);
+        m_bigPanoramaView->setPanorama(pano, meta);
+    }
+}
 
-    auto *presetBtnRow = new QHBoxLayout();
-    auto *gotoBtn = new QPushButton(QStringLiteral("Ir"), camPresetsGroup);
-    auto *saveBtn = new QPushButton(QStringLiteral("Guardar"), camPresetsGroup);
-    auto *removeBtn = new QPushButton(QStringLiteral("Borrar"), camPresetsGroup);
-    auto *reloadBtn = new QPushButton(QStringLiteral("↻"), camPresetsGroup);
-    reloadBtn->setToolTip(QStringLiteral("Recargar presets ONVIF"));
-    reloadBtn->setMaximumWidth(32);
-    presetBtnRow->addWidget(gotoBtn);
-    presetBtnRow->addWidget(saveBtn);
-    presetBtnRow->addWidget(removeBtn);
-    presetBtnRow->addWidget(reloadBtn);
-    camPresetsLayout->addLayout(presetBtnRow);
-    layout->addWidget(camPresetsGroup, 1);
+void PtzDockWidget::onKandaoAudioUpdated(const KandaoAudioEvent &ev)
+{
+    m_lastKandaoAudio = ev;
+    ObsWebSocketBridge::instance().emitKandaoAudioEvent(ev);
+    m_panoramaView->setAudioDoa(ev.angleDeg, ev.speaking, m_suggestedZoneId);
+    if (m_bigPanoramaView) {
+        m_bigPanoramaView->setAudioDoa(ev.angleDeg, ev.speaking, m_suggestedZoneId);
+    }
+}
 
-    connect(m_visualPresetsList, &QListWidget::itemDoubleClicked,
-            this, [this](QListWidgetItem *) { onGotoVisualPresetClicked(); });
-    connect(saveVisBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onSaveVisualPresetClicked);
-    connect(gotoVisBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onGotoVisualPresetClicked);
-    connect(photoBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onUpdateVisualPresetPhotoClicked);
-    connect(renBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onRenameVisualPresetClicked);
-    connect(delVisBtn, &QPushButton::clicked,
-            this, &PtzDockWidget::onDeleteVisualPresetClicked);
+void PtzDockWidget::onKandaoZoneSuggested(const KandaoAudioZone &zone)
+{
+    m_suggestedZoneId = zone.id;
+    m_audioSuggestBtn->setText(QStringLiteral("Voz en %1 — Ir ahora").arg(zone.name));
+    m_audioSuggestBtn->setVisible(true);
+}
 
-    connect(gotoBtn, &QPushButton::clicked, this, &PtzDockWidget::onGotoPresetClicked);
-    connect(saveBtn, &QPushButton::clicked, this, &PtzDockWidget::onSavePresetClicked);
-    connect(removeBtn, &QPushButton::clicked, this, &PtzDockWidget::onRemovePresetClicked);
-    connect(reloadBtn, &QPushButton::clicked, this, &PtzDockWidget::onLoadPresetsClicked);
-    connect(m_presetsList, &QListWidget::itemDoubleClicked,
-            this, [this](QListWidgetItem *) { onGotoPresetClicked(); });
+void PtzDockWidget::onKandaoZoneTriggered(const KandaoAudioZone &zone)
+{
+    m_suggestedZoneId = zone.id;
+    triggerZonePreset(zone);
+}
 
-    return tab;
+void PtzDockWidget::onAudioZoneClicked(const QString &zoneId)
+{
+    for (const auto &z : m_kandao.settings().zones) {
+        if (z.id == zoneId) {
+            triggerZonePreset(z);
+            break;
+        }
+    }
+}
+
+void PtzDockWidget::triggerZonePreset(const KandaoAudioZone &zone)
+{
+    if (!zone.targetCameraUuid.isEmpty()) {
+        selectCameraBySourceUuid(zone.targetCameraUuid);
+    }
+    if (!zone.targetPresetId.isEmpty()) {
+        onPanoramaPresetPinClicked(zone.targetPresetId);
+        if (m_statusLabel) {
+            m_statusLabel->setText(QStringLiteral("Zona '%1' -> Preset %2").arg(zone.name, zone.targetPresetId));
+        }
+    } else if (m_statusLabel) {
+        m_statusLabel->setText(QStringLiteral("Zona '%1' sin preset asignado (configuralo en ⚙ Configurar)").arg(zone.name));
+    }
+    m_audioSuggestBtn->setVisible(false);
+}
+
+void PtzDockWidget::onApplyKandaoSettingsClicked()
+{
+    KandaoSettings ks = m_kandao.settings();
+    ks.baseUrl = m_kandaoUrlEdit->text().trimmed();
+    ks.camLeftId = m_kandaoCamLeftEdit->text().trimmed();
+    ks.camRightId = m_kandaoCamRightEdit->text().trimmed();
+    ks.calibration.cropTop = m_kandaoCropTopSpin->value();
+    ks.calibration.cropBottom = m_kandaoCropBottomSpin->value();
+    ks.calibration.fovDeg = m_kandaoFovSpin->value();
+    ks.calibration.yawOffsetDeg = m_kandaoYawSpin->value();
+    ks.holdMs = m_kandaoHoldSpin->value();
+    ks.cooldownMs = m_kandaoCooldownSpin->value();
+    ks.calibration.sanitize();
+    m_kandao.setSettings(ks);
+    m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+    m_panoramaView->setAudioZones(ks.zones, ks.calibration.yawOffsetDeg);
+    if (m_kandaoLiveCheck && m_kandaoLiveCheck->isChecked()) {
+        m_kandao.stopLive();
+        m_kandao.startLive();
+    }
+    if (m_statusLabel) {
+        m_statusLabel->setText(QStringLiteral("Configuracion Kandao guardada."));
+    }
+}
+
+QImage PtzDockWidget::currentDisplayedPanorama(PanoramaMeta &metaOut, bool &isKandaoLiveOut) const
+{
+    isKandaoLiveOut = (m_kandaoLiveCheck && m_kandaoLiveCheck->isChecked() && !m_kandaoLivePanoramaImage.isNull());
+    if (isKandaoLiveOut) {
+        metaOut.width = m_kandaoLivePanoramaImage.width();
+        metaOut.height = m_kandaoLivePanoramaImage.height();
+        metaOut.panMin = -1.0;
+        metaOut.panMax = 1.0;
+        metaOut.tiltMin = -0.5;
+        metaOut.tiltMax = 0.5;
+        return m_kandaoLivePanoramaImage;
+    }
+    metaOut = m_activeProfile.panorama;
+    return m_activePanoramaImage;
+}
+
+QJsonObject PtzDockWidget::kandaoStatusJson() const
+{
+    QJsonObject o = m_kandao.settings().toJson();
+    o.insert(QStringLiteral("liveRunning"), m_kandao.isLiveRunning());
+    o.insert(QStringLiteral("lastAudioAngleDeg"), m_lastKandaoAudio.angleDeg);
+    o.insert(QStringLiteral("speaking"), m_lastKandaoAudio.speaking);
+    o.insert(QStringLiteral("matchedZoneId"), m_lastKandaoAudio.matchedZoneId);
+    return o;
+}
+
+void PtzDockWidget::moveAbsoluteFromExternal(double pan, double tilt, double zoom)
+{
+    if (zoom >= 0.0) {
+        onPanoramaAreaSelected(pan, tilt, zoom, QRectF());
+    } else {
+        onPanoramaPointClicked(pan, tilt);
+    }
+}
+
+void PtzDockWidget::triggerHomeFromExternal()
+{
+    onHomeClicked();
+}
+
+void PtzDockWidget::triggerStopFromExternal()
+{
+    sendStop();
+}
+
+void PtzDockWidget::gotoPresetByIdFromExternal(const QString &presetId)
+{
+    onPanoramaPresetPinClicked(presetId);
+}
+
+void PtzDockWidget::setAssistModeFromExternal(int modeIndex)
+{
+    if (m_assistModeCombo) {
+        m_assistModeCombo->setCurrentIndex(std::clamp(modeIndex, 0, 2));
+    } else {
+        onAssistModeChanged(modeIndex);
+    }
 }
 
 QPushButton *PtzDockWidget::makeMoveButton(const QString &text, double zoomDir)
