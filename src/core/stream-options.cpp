@@ -320,7 +320,8 @@ ResolvedStreamParams buildResolvedStreamParams(const SourceConfig &cfg)
              << QStringLiteral("reorder_queue_size=0")
              << QStringLiteral("flush_packets=1")
              << QStringLiteral("analyzeduration=0")
-             << QStringLiteral("probesize=32768");
+             << QStringLiteral("probesize=32768")
+             << QStringLiteral("fpsprobesize=0");
         out.bufferingMb = 0;
         out.asyncUnbuffered = true;
         out.asyncDecoupled = true;
@@ -331,7 +332,8 @@ ResolvedStreamParams buildResolvedStreamParams(const SourceConfig &cfg)
              << QStringLiteral("reorder_queue_size=0")
              << QStringLiteral("flush_packets=1")
              << QStringLiteral("analyzeduration=50000")
-             << QStringLiteral("probesize=65536");
+             << QStringLiteral("probesize=65536")
+             << QStringLiteral("fpsprobesize=0");
         out.bufferingMb = 0;
         out.asyncUnbuffered = true;
         out.asyncDecoupled = true;

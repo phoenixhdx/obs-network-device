@@ -1,6 +1,7 @@
 #include "kandao-panorama-source.hpp"
 
 #include "core/kandao-panorama-hub.hpp"
+#include "core/zero-latency-rtsp-reader.hpp"
 
 #include <graphics/graphics.h>
 #include <graphics/vec2.h>
@@ -14,12 +15,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegToRad = kPi / 180.0;
+constexpr int kDirectReaderWidth = 1280;
+constexpr int kDirectReaderHeight = 720;
 
 // OBS effect shader (translated automatically to Metal / D3D11 / GLSL by libobs).
 // Performs the exact equirectangular dual-fisheye stitch of FisheyeStitcher on GPU.
@@ -129,14 +134,34 @@ technique Draw
 constexpr const char *kRtspFfmpegOptions =
     "rtsp_transport=udp buffer_size=524288 timeout=5000000 allowed_media_types=video "
     "fflags=nobuffer+discardcorrupt flags=low_delay max_delay=0 "
-    "reorder_queue_size=0 flush_packets=1 analyzeduration=0 probesize=32768";
+    "reorder_queue_size=0 flush_packets=1 analyzeduration=0 probesize=32768 fpsprobesize=0";
+
+struct DirectFrameSlot {
+    std::mutex mutex;
+    std::vector<uint8_t> rgba;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool dirty = false;
+    bool hasFrame = false;
+
+    gs_texture_t *tex = nullptr;
+    uint32_t texW = 0;
+    uint32_t texH = 0;
+};
 
 struct KandaoPanoramaSource {
     obs_source_t *source = nullptr;
     int subscription = 0;
     std::atomic<bool> showing{false};
+    bool useDirectZeroQueue = false;
 
-    // Private RTSP child decoders (protected by childMutex)
+    // Zero-queue ffmpeg -threads 1 readers (preferred: eliminates OBS ffmpeg_source 400-500ms queue)
+    netdev::ZeroLatencyRtspReader readerLeft;
+    netdev::ZeroLatencyRtspReader readerRight;
+    DirectFrameSlot directLeft;
+    DirectFrameSlot directRight;
+
+    // Fallback OBS private RTSP child decoders (used only if ffmpeg CLI is not installed)
     std::mutex childMutex;
     obs_source_t *childLeft = nullptr;
     obs_source_t *childRight = nullptr;
@@ -169,7 +194,6 @@ obs_source_t *createPrivateRtspChild(obs_source_t *parent, const char *name, con
     obs_data_set_bool(data, "is_local_file", false);
     const QByteArray urlUtf8 = rtspUrl.trimmed().toUtf8();
     obs_data_set_string(data, "input", urlUtf8.constData());
-    // hw_decode=false avoids macOS VideoToolbox 2-4 frame reorder buffer (~150-260ms at 15fps).
     obs_data_set_bool(data, "hw_decode", false);
     obs_data_set_int(data, "buffering_mb", 0);
     obs_data_set_int(data, "reconnect_delay_sec", 2);
@@ -199,17 +223,44 @@ void releaseChild(obs_source_t *parent, obs_source_t *&child)
     }
 }
 
+void uploadDirectSlot(DirectFrameSlot &slot)
+{
+    std::vector<uint8_t> copy;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    {
+        std::lock_guard<std::mutex> lock(slot.mutex);
+        if (!slot.dirty || slot.rgba.empty() || slot.width == 0 || slot.height == 0) {
+            return;
+        }
+        copy = slot.rgba;
+        w = slot.width;
+        h = slot.height;
+        slot.dirty = false;
+    }
+    if (!slot.tex || slot.texW != w || slot.texH != h) {
+        if (slot.tex) {
+            gs_texture_destroy(slot.tex);
+            slot.tex = nullptr;
+        }
+        const uint8_t *ptr = copy.data();
+        slot.tex = gs_texture_create(w, h, GS_RGBA, 1, &ptr, GS_DYNAMIC);
+        slot.texW = w;
+        slot.texH = h;
+    } else {
+        gs_texture_set_image(slot.tex, copy.data(), w * 4u, false);
+    }
+}
+
 void syncStreamConfig(KandaoPanoramaSource *ctx)
 {
     const netdev::KandaoStreamConfig cfg = netdev::KandaoPanoramaHub::instance().streamConfig();
     if (cfg.revision == ctx->appliedRevision &&
-        (ctx->childLeft != nullptr || cfg.rtspLeft.isEmpty()) &&
-        (ctx->childRight != nullptr || cfg.rtspRight.isEmpty())) {
+        ((ctx->useDirectZeroQueue && (ctx->readerLeft.isRunning() || cfg.rtspLeft.isEmpty())) ||
+         (!ctx->useDirectZeroQueue && (ctx->childLeft != nullptr || cfg.rtspLeft.isEmpty())))) {
         return;
     }
 
-    obs_source_t *oldLeft = nullptr;
-    obs_source_t *oldRight = nullptr;
     bool needLeft = false;
     bool needRight = false;
     QString newLeftUrl;
@@ -232,6 +283,53 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
         }
     }
 
+    if (ctx->useDirectZeroQueue) {
+        if (needLeft) {
+            if (newLeftUrl.isEmpty()) {
+                ctx->readerLeft.stop();
+            } else {
+                blog(LOG_INFO, "[obs-network-device] Starting zero-queue RTSP reader (left): %s",
+                     newLeftUrl.toUtf8().constData());
+                ctx->readerLeft.start(
+                    newLeftUrl, kDirectReaderWidth, kDirectReaderHeight,
+                    [ctx](const uint8_t *rgba, uint32_t w, uint32_t h) {
+                        std::lock_guard<std::mutex> lock(ctx->directLeft.mutex);
+                        const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+                        ctx->directLeft.rgba.resize(bytes);
+                        std::memcpy(ctx->directLeft.rgba.data(), rgba, bytes);
+                        ctx->directLeft.width = w;
+                        ctx->directLeft.height = h;
+                        ctx->directLeft.dirty = true;
+                        ctx->directLeft.hasFrame = true;
+                    });
+            }
+        }
+        if (needRight) {
+            if (newRightUrl.isEmpty()) {
+                ctx->readerRight.stop();
+            } else {
+                blog(LOG_INFO, "[obs-network-device] Starting zero-queue RTSP reader (right): %s",
+                     newRightUrl.toUtf8().constData());
+                ctx->readerRight.start(
+                    newRightUrl, kDirectReaderWidth, kDirectReaderHeight,
+                    [ctx](const uint8_t *rgba, uint32_t w, uint32_t h) {
+                        std::lock_guard<std::mutex> lock(ctx->directRight.mutex);
+                        const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+                        ctx->directRight.rgba.resize(bytes);
+                        std::memcpy(ctx->directRight.rgba.data(), rgba, bytes);
+                        ctx->directRight.width = w;
+                        ctx->directRight.height = h;
+                        ctx->directRight.dirty = true;
+                        ctx->directRight.hasFrame = true;
+                    });
+            }
+        }
+        return;
+    }
+
+    // Fallback: private OBS ffmpeg_source children
+    obs_source_t *oldLeft = nullptr;
+    obs_source_t *oldRight = nullptr;
     if (needLeft) {
         obs_source_t *fresh = createPrivateRtspChild(ctx->source, "kandao_pano_rtsp_left", newLeftUrl);
         {
@@ -324,6 +422,11 @@ void *kandaoPanoramaCreate(obs_data_t *, obs_source_t *source)
 {
     auto *ctx = new KandaoPanoramaSource();
     ctx->source = source;
+    ctx->useDirectZeroQueue = netdev::ZeroLatencyRtspReader::isAvailable();
+    if (ctx->useDirectZeroQueue) {
+        blog(LOG_INFO, "[obs-network-device] Kandao 360 using Zero-Queue RTSP reader (%s)",
+             netdev::ZeroLatencyRtspReader::findFfmpegBinary().toUtf8().constData());
+    }
 
     ctx->subscription = netdev::KandaoPanoramaHub::instance().subscribe([ctx](const QImage &pano) {
         if (pano.isNull()) {
@@ -355,6 +458,9 @@ void kandaoPanoramaDestroy(void *data)
     }
     hub.setRtspActive(false);
 
+    ctx->readerLeft.stop();
+    ctx->readerRight.stop();
+
     obs_source_t *left = nullptr;
     obs_source_t *right = nullptr;
     {
@@ -368,6 +474,14 @@ void kandaoPanoramaDestroy(void *data)
     releaseChild(ctx->source, right);
 
     obs_enter_graphics();
+    if (ctx->directLeft.tex) {
+        gs_texture_destroy(ctx->directLeft.tex);
+        ctx->directLeft.tex = nullptr;
+    }
+    if (ctx->directRight.tex) {
+        gs_texture_destroy(ctx->directRight.tex);
+        ctx->directRight.tex = nullptr;
+    }
     if (ctx->texrenderLeft) {
         gs_texrender_destroy(ctx->texrenderLeft);
         ctx->texrenderLeft = nullptr;
@@ -455,8 +569,24 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
     }
 
     uint32_t w1 = 0, h1 = 0, w2 = 0, h2 = 0;
-    gs_texture_t *texLeft = renderChildToTexrender(left, ctx->texrenderLeft, w1, h1);
-    gs_texture_t *texRight = renderChildToTexrender(right, ctx->texrenderRight, w2, h2);
+    gs_texture_t *texLeft = nullptr;
+    gs_texture_t *texRight = nullptr;
+
+    if (ctx->useDirectZeroQueue) {
+        uploadDirectSlot(ctx->directLeft);
+        uploadDirectSlot(ctx->directRight);
+        if (ctx->directLeft.tex && ctx->directRight.tex) {
+            texLeft = ctx->directLeft.tex;
+            w1 = ctx->directLeft.texW;
+            h1 = ctx->directLeft.texH;
+            texRight = ctx->directRight.tex;
+            w2 = ctx->directRight.texW;
+            h2 = ctx->directRight.texH;
+        }
+    } else {
+        texLeft = renderChildToTexrender(left, ctx->texrenderLeft, w1, h1);
+        texRight = renderChildToTexrender(right, ctx->texrenderRight, w2, h2);
+    }
 
     if (left) {
         obs_source_release(left);
