@@ -293,7 +293,7 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
         prof.cameraRtspUrl = QStringLiteral("rtsp://%1:554/cam/main").arg(prof.host);
     }
     if (!prof.host.isEmpty()) {
-        prof.onvifServiceUrl = QStringLiteral("http://%1:8080/onvif/device_service").arg(prof.host);
+        prof.onvifServiceUrl = QStringLiteral("http://%1/onvif/device_service").arg(prof.host);
     }
 
     // 2) Capturadora DVI-In (/api/v1/av/pc)

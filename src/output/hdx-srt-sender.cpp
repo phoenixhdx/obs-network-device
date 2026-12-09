@@ -520,9 +520,16 @@ QJsonObject HdxOutputManager::provisionInObs(const QString &deviceId)
     // 1) EagleEye ONVIF Camera (Video + PTZ + Audio in OBS Mixer)
     if (!fp.cameraRtspUrl.isEmpty()) {
         const QString camName = QStringLiteral("%1 · Camara EagleEye").arg(p.name);
+        QString mediaUrl = onvifUrl;
+        mediaUrl.replace(QStringLiteral("/onvif/device_service"), QStringLiteral("/onvif/media_service"));
+        QString ptzUrl = onvifUrl;
+        ptzUrl.replace(QStringLiteral("/onvif/device_service"), QStringLiteral("/onvif/ptz_service"));
         obs_data_t *s = obs_data_create();
         obs_data_set_string(s, "device_name", camName.toUtf8().constData());
         obs_data_set_string(s, "device_service_url", onvifUrl.toUtf8().constData());
+        obs_data_set_string(s, "media_service_url", mediaUrl.toUtf8().constData());
+        obs_data_set_string(s, "ptz_service_url", ptzUrl.toUtf8().constData());
+        obs_data_set_string(s, "profile_token", "Profile_cam_main");
         obs_data_set_string(s, "rtsp_uri", fp.cameraRtspUrl.toUtf8().constData());
         obs_data_set_string(s, "rtsp_transport", "tcp");
         obs_data_set_string(s, "latency_mode", "ultra");
