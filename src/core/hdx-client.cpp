@@ -25,14 +25,22 @@ struct HttpRes {
     QString error;
 };
 
+struct AuthSession {
+    QString bearer;
+    QString csrf;
+};
+
 HttpRes runRequest(QNetworkAccessManager &nam, const QString &method, const QUrl &url, const QJsonObject &body,
-                   const QString &bearerToken, int timeoutMs)
+                   const AuthSession &auth, int timeoutMs)
 {
     HttpRes out;
     QNetworkRequest req{url};
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!bearerToken.isEmpty()) {
-        req.setRawHeader("Authorization", ("Bearer " + bearerToken).toUtf8());
+    if (!auth.bearer.isEmpty()) {
+        req.setRawHeader("Authorization", ("Bearer " + auth.bearer).toUtf8());
+    }
+    if (!auth.csrf.isEmpty() && method != QLatin1String("GET")) {
+        req.setRawHeader("X-CSRF-Token", auth.csrf.toUtf8());
     }
 
     QNetworkReply *reply = nullptr;
@@ -75,7 +83,10 @@ HttpRes runRequest(QNetworkAccessManager &nam, const QString &method, const QUrl
     if (doc.isObject()) {
         out.json = doc.object();
         if (!out.ok) {
-            const QString apiErr = out.json.value(QStringLiteral("error")).toString();
+            const QJsonValue errVal = out.json.value(QStringLiteral("error"));
+            const QString apiErr = errVal.isObject()
+                                       ? errVal.toObject().value(QStringLiteral("message")).toString()
+                                       : errVal.toString();
             const QString apiMsg = out.json.value(QStringLiteral("message")).toString();
             if (!apiMsg.isEmpty()) {
                 out.error = apiMsg;
@@ -88,27 +99,32 @@ HttpRes runRequest(QNetworkAccessManager &nam, const QString &method, const QUrl
     return out;
 }
 
-QString authenticate(QNetworkAccessManager &nam, const QString &baseUrl, const QString &passwordOrToken, int timeoutMs)
+AuthSession authenticate(QNetworkAccessManager &nam, const QString &baseUrl, const QString &passwordOrToken,
+                         int timeoutMs)
 {
+    AuthSession sess;
     const QString secret = passwordOrToken.trimmed();
     if (secret.isEmpty()) {
-        return {};
+        return sess;
     }
 
-    // Try admin password login first (sets session cookie on nam's cookieJar, and may also return a token).
+    // PhoenixHDX admin login: POST /api/v1/auth/login with {"user":"admin","pass":"..."}
+    // Sets session cookie (hdx_s) in nam's cookieJar and returns {"csrf":"..."}.
     QJsonObject loginBody;
-    loginBody.insert(QStringLiteral("role"), QStringLiteral("admin"));
-    loginBody.insert(QStringLiteral("password"), secret);
+    loginBody.insert(QStringLiteral("user"), QStringLiteral("admin"));
+    loginBody.insert(QStringLiteral("pass"), secret);
     const HttpRes loginRes =
         runRequest(nam, QStringLiteral("POST"), QUrl(baseUrl + QStringLiteral("/api/v1/auth/login")), loginBody, {},
                    timeoutMs);
     if (loginRes.ok) {
-        const QString tok = loginRes.json.value(QStringLiteral("token")).toString();
-        return tok; // may be empty if cookie-based; cookieJar already stores the session cookie
+        sess.bearer = loginRes.json.value(QStringLiteral("token")).toString();
+        sess.csrf = loginRes.json.value(QStringLiteral("csrf")).toString();
+        return sess;
     }
 
     // Fallback: treat secret as a direct API Bearer token.
-    return secret;
+    sess.bearer = secret;
+    return sess;
 }
 
 } // namespace
@@ -185,8 +201,8 @@ HdxRxInfo HdxClient::fetchRxInfo(const QString &hostOrUrl, const QString &passwo
 
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
-    const HttpRes r = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx")), {}, bearer,
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const HttpRes r = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx")), {}, auth,
                                  timeoutMs);
     if (!r.ok) {
         info.baseUrl = base;
@@ -204,9 +220,9 @@ QJsonObject HdxClient::fetchRxState(const QString &hostOrUrl, const QString &pas
     }
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
     const HttpRes r = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx/state")), {},
-                                 bearer, timeoutMs);
+                                 auth, timeoutMs);
     QJsonObject out = r.json;
     out.insert(QStringLiteral("ok"), r.ok);
     if (!r.ok) {
@@ -225,11 +241,11 @@ bool HdxClient::setDvi2Mode(const QString &hostOrUrl, const QString &passwordOrT
     }
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
     QJsonObject body;
     body.insert(QStringLiteral("mode"), mode);
     const HttpRes r = runRequest(nam, QStringLiteral("PUT"), QUrl(base + QStringLiteral("/api/v1/screen/dvi2/mode")),
-                                 body, bearer, timeoutMs);
+                                 body, auth, timeoutMs);
     if (!r.ok && errorOut) {
         *errorOut = r.error;
     }
@@ -249,10 +265,10 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
 
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
 
     const HttpRes rxRes =
-        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx")), {}, bearer, timeoutMs);
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/rx")), {}, auth, timeoutMs);
     if (rxRes.ok) {
         prof.rx = parseRxInfoJson(base, rxRes.json);
     } else {
@@ -262,7 +278,7 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
 
     // 1) Camera EagleEye RTSP route (/api/v1/av/camera)
     const HttpRes camRes =
-        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/camera")), {}, bearer, timeoutMs);
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/camera")), {}, auth, timeoutMs);
     if (camRes.ok) {
         const QJsonArray routes = camRes.json.value(QStringLiteral("routes")).toArray();
         for (const QJsonValue v : routes) {
@@ -277,12 +293,12 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
         prof.cameraRtspUrl = QStringLiteral("rtsp://%1:554/cam/main").arg(prof.host);
     }
     if (!prof.host.isEmpty()) {
-        prof.onvifServiceUrl = QStringLiteral("http://%1:8000/onvif/device_service").arg(prof.host);
+        prof.onvifServiceUrl = QStringLiteral("http://%1:8080/onvif/device_service").arg(prof.host);
     }
 
     // 2) Capturadora DVI-In (/api/v1/av/pc)
     const HttpRes pcRes =
-        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/pc")), {}, bearer, timeoutMs);
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/pc")), {}, auth, timeoutMs);
     if (pcRes.ok) {
         prof.pcCaptureEnabled = pcRes.json.value(QStringLiteral("stream")).toBool(false);
         prof.pcCaptureEncoder = pcRes.json.value(QStringLiteral("encoder")).toString();
@@ -296,9 +312,9 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
 
     // 3) Audio dedicado (/api/v1/av/audio)
     const HttpRes audRes =
-        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/audio")), {}, bearer, timeoutMs);
+        runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/av/audio")), {}, auth, timeoutMs);
     if (audRes.ok) {
-        const int port = audRes.json.value(QStringLiteral("rtspAudioPort")).toInt(554);
+        const int port = audRes.json.value(QStringLiteral("rtspAudioPort")).toInt(8554);
         QString aPath = audRes.json.value(QStringLiteral("rtspAudioPath")).toString().trimmed();
         if (aPath.startsWith(QLatin1Char('/'))) aPath.remove(0, 1);
         if (!aPath.isEmpty() && !prof.host.isEmpty()) {
@@ -310,7 +326,7 @@ HdxFullProfile HdxClient::fetchFullProfile(const QString &hostOrUrl, const QStri
 
     // 4) Hardware Audio Matrix Mixer (/api/v1/audio/matrix)
     const HttpRes matRes = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/audio/matrix")),
-                                      {}, bearer, timeoutMs);
+                                      {}, auth, timeoutMs);
     if (matRes.ok) {
         prof.audioMatrix = matRes.json;
     }
@@ -330,9 +346,9 @@ QJsonObject HdxClient::getAudioMatrix(const QString &hostOrUrl, const QString &p
     }
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
     const HttpRes r = runRequest(nam, QStringLiteral("GET"), QUrl(base + QStringLiteral("/api/v1/audio/matrix")), {},
-                                 bearer, timeoutMs);
+                                 auth, timeoutMs);
     QJsonObject out = r.json;
     out.insert(QStringLiteral("ok"), r.ok);
     if (!r.ok) out.insert(QStringLiteral("error"), r.error);
@@ -348,10 +364,10 @@ QJsonObject HdxClient::setAudioMatrix(const QString &hostOrUrl, const QString &p
     }
     QNetworkAccessManager nam;
     nam.setCookieJar(new QNetworkCookieJar(&nam));
-    const QString bearer = authenticate(nam, base, passwordOrToken, timeoutMs);
+    const AuthSession auth = authenticate(nam, base, passwordOrToken, timeoutMs);
     const QString path = usePatch ? QStringLiteral("/api/v1/audio") : QStringLiteral("/api/v1/audio/matrix");
     const HttpRes r = runRequest(nam, usePatch ? QStringLiteral("PATCH") : QStringLiteral("PUT"), QUrl(base + path),
-                                 body, bearer, timeoutMs);
+                                 body, auth, timeoutMs);
     QJsonObject out = r.json;
     out.insert(QStringLiteral("ok"), r.ok);
     if (!r.ok) out.insert(QStringLiteral("error"), r.error);
