@@ -3,11 +3,13 @@
 #include "core/device-registry.hpp"
 #include "ui/obs-source-helpers.hpp"
 #include "ui/refcam-text.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -16,6 +18,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace netdev {
@@ -47,59 +50,125 @@ ReferenceSetupDialog::ReferenceSetupDialog(const QVector<ReferenceCameraConfig> 
     : QDialog(parent), m_refs(refs)
 {
     setWindowTitle(L("RefCam.Setup.Title"));
-    resize(720, 460);
+    setMinimumSize(720, 460);
+    resize(820, 520);
 
-    auto *root = new QHBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setSpacing(10);
 
-    auto *left = new QVBoxLayout();
-    m_refList = new QListWidget(this);
-    auto *addBtn = new QPushButton(L("RefCam.Setup.Add"), this);
-    m_removeBtn = new QPushButton(L("RefCam.Setup.Remove"), this);
+    auto *header = new QFrame(this);
+    header->setFrameShape(QFrame::StyledPanel);
+    header->setStyleSheet(QStringLiteral(
+        "QFrame { background-color: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 6px; }"
+        "QLabel { color: #e2e8f0; background: transparent; border: none; }"));
+    auto *headerLay = new QVBoxLayout(header);
+    headerLay->setContentsMargins(10, 6, 10, 6);
+    auto *headerLbl = new QLabel(
+        QStringLiteral("<b>Relación Cámara de Referencia (Kandao 360°) ↔ Cámaras PTZ</b><br>"
+                       "Elegí a la izquierda tu cámara de referencia y configurá en las pestañas de la derecha "
+                       "su fuente de video y qué cámaras PTZ deben apuntar cuando hacés clic o detecta voz/rostro."),
+        header);
+    headerLbl->setWordWrap(true);
+    headerLay->addWidget(headerLbl);
+    outer->addWidget(header);
+
+    auto *root = new QHBoxLayout();
+    root->setSpacing(12);
+
+    // Columna izquierda: lista de camaras de referencia
+    auto *leftBox = new QGroupBox(L("RefCam.Setup.References"), this);
+    auto *left = new QVBoxLayout(leftBox);
+    left->setSpacing(8);
+    m_refList = new QListWidget(leftBox);
+    m_refList->setMinimumWidth(210);
+    m_refList->setToolTip(QStringLiteral("Lista de cámaras de referencia configuradas (ej. Kandao 360° panorámica)."));
+
+    auto *addBtn = new QPushButton(ui::makeIcon(ui::IconKind::Add), L("RefCam.Setup.Add"), leftBox);
+    addBtn->setToolTip(QStringLiteral("Agrega una nueva cámara de referencia para vincularla con tus PTZ."));
+    m_removeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Trash), L("RefCam.Setup.Remove"), leftBox);
+    m_removeBtn->setToolTip(QStringLiteral("Elimina la cámara de referencia seleccionada."));
+
     auto *lrow = new QHBoxLayout();
+    lrow->setSpacing(6);
     lrow->addWidget(addBtn);
     lrow->addWidget(m_removeBtn);
-    left->addWidget(new QLabel(L("RefCam.Setup.References"), this));
     left->addWidget(m_refList, 1);
     left->addLayout(lrow);
-    root->addLayout(left, 1);
+    root->addWidget(leftBox, 1);
 
+    // Columna derecha: pestañas ordenadas (1. Origen / 2. PTZs vinculadas)
     auto *right = new QVBoxLayout();
+    right->setSpacing(8);
+
+    auto *tabs = new QTabWidget(this);
+
+    // Tab 1: Origen de referencia
+    auto *originTab = new QWidget(tabs);
+    auto *originLay = new QVBoxLayout(originTab);
+    originLay->setSpacing(10);
     auto *form = new QFormLayout();
-    m_nameEdit = new QLineEdit(this);
-    m_sourceCombo = new QComboBox(this);
+    form->setSpacing(8);
+    m_nameEdit = new QLineEdit(originTab);
+    m_nameEdit->setToolTip(QStringLiteral("Nombre visible de esta cámara de referencia (ej. Kandao 360° Sala)."));
+    m_sourceCombo = new QComboBox(originTab);
+    m_sourceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_sourceCombo->setMinimumContentsLength(24);
+    m_sourceCombo->setToolTip(QStringLiteral("Fuente de video de OBS usada como vista panorámica/referencia."));
     form->addRow(L("RefCam.Setup.Name"), m_nameEdit);
     form->addRow(L("RefCam.Setup.Source"), m_sourceCombo);
-    right->addLayout(form);
+    originLay->addLayout(form);
 
-    auto *hint = new QLabel(L("RefCam.Setup.SourceHint"), this);
+    auto *hint = new QLabel(L("RefCam.Setup.SourceHint"), originTab);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: #9ca3af;"));
-    right->addWidget(hint);
+    originLay->addWidget(hint);
+    originLay->addStretch(1);
+    tabs->addTab(originTab, ui::makeIcon(ui::IconKind::Panorama), QStringLiteral("1. Cámara de Referencia"));
 
-    auto *ptzBox = new QGroupBox(L("RefCam.Setup.Ptzs"), this);
-    auto *ptzLayout = new QVBoxLayout(ptzBox);
-    m_ptzList = new QListWidget(ptzBox);
+    // Tab 2: PTZs vinculadas
+    auto *ptzTab = new QWidget(tabs);
+    auto *ptzLayout = new QVBoxLayout(ptzTab);
+    ptzLayout->setSpacing(8);
+    m_ptzList = new QListWidget(ptzTab);
+    m_ptzList->setToolTip(QStringLiteral(
+        "Tildá las cámaras PTZ que van a responder a clics, seguimiento de rostro y dirección de voz (DOA) "
+        "desde esta cámara de referencia."));
+
     auto *prow = new QHBoxLayout();
-    auto *upBtn = new QPushButton(QStringLiteral("▲"), ptzBox);
-    auto *downBtn = new QPushButton(QStringLiteral("▼"), ptzBox);
-    auto *colorBtn = new QPushButton(L("RefCam.Setup.Color"), ptzBox);
-    upBtn->setMaximumWidth(36);
-    downBtn->setMaximumWidth(36);
+    prow->setSpacing(6);
+    auto *upBtn = new QPushButton(ui::makeIcon(ui::IconKind::Up), QStringLiteral("Subir"), ptzTab);
+    upBtn->setToolTip(QStringLiteral("Sube la prioridad de la PTZ seleccionada (la primera se usa por defecto)."));
+    auto *downBtn = new QPushButton(ui::makeIcon(ui::IconKind::Down), QStringLiteral("Bajar"), ptzTab);
+    downBtn->setToolTip(QStringLiteral("Baja la prioridad de la PTZ seleccionada."));
+    auto *colorBtn = new QPushButton(ui::makeIcon(ui::IconKind::Color), L("RefCam.Setup.Color"), ptzTab);
+    colorBtn->setToolTip(QStringLiteral("Cambia el color de los marcadores y zonas de esta PTZ sobre la referencia."));
     prow->addWidget(upBtn);
     prow->addWidget(downBtn);
     prow->addWidget(colorBtn);
     prow->addStretch(1);
+
     ptzLayout->addWidget(m_ptzList, 1);
     ptzLayout->addLayout(prow);
-    auto *ptzHint = new QLabel(L("RefCam.Setup.PtzHint"), ptzBox);
+    auto *ptzHint = new QLabel(L("RefCam.Setup.PtzHint"), ptzTab);
     ptzHint->setWordWrap(true);
     ptzHint->setStyleSheet(QStringLiteral("color: #9ca3af;"));
     ptzLayout->addWidget(ptzHint);
-    right->addWidget(ptzBox, 1);
+    tabs->addTab(ptzTab, ui::makeIcon(ui::IconKind::Ptz), QStringLiteral("2. Cámaras PTZ Vinculadas"));
+
+    right->addWidget(tabs, 1);
+    root->addLayout(right, 2);
+    outer->addLayout(root, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    right->addWidget(buttons);
-    root->addLayout(right, 2);
+    if (QPushButton *okB = buttons->button(QDialogButtonBox::Ok)) {
+        okB->setIcon(ui::makeIcon(ui::IconKind::Check));
+        okB->setToolTip(QStringLiteral("Guarda la relación entre la cámara de referencia y las PTZ."));
+    }
+    if (QPushButton *canB = buttons->button(QDialogButtonBox::Cancel)) {
+        canB->setIcon(ui::makeIcon(ui::IconKind::Close));
+        canB->setToolTip(QStringLiteral("Descarta los cambios y cierra la ventana."));
+    }
+    outer->addWidget(buttons);
 
     for (const ObsVideoSourceInfo &s : listObsVideoSources()) {
         m_sourceCombo->addItem(QStringLiteral("%1  [%2]").arg(s.name, s.kind), s.uuid);
@@ -146,7 +215,8 @@ void ReferenceSetupDialog::rebuildRefList()
     m_loading = true;
     m_refList->clear();
     for (const ReferenceCameraConfig &r : m_refs) {
-        m_refList->addItem(r.name);
+        auto *it = new QListWidgetItem(ui::makeIcon(ui::IconKind::Panorama), r.name, m_refList);
+        it->setToolTip(QStringLiteral("%1 (%2 PTZ vinculadas)").arg(r.sourceName).arg(r.ptzs.size()));
     }
     m_loading = false;
     m_removeBtn->setEnabled(!m_refs.isEmpty());

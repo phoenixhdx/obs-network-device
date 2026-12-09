@@ -10,6 +10,7 @@
 #include "ui/hdx-output-dialog.hpp"
 #include "ui/mcp-settings-dialog.hpp"
 #include "ui/sync-analyzer-dialog.hpp"
+#include "ui/ui-icons.hpp"
 #include "ui/panorama-scan-dialog.hpp"
 #include "ui/panorama-view-widget.hpp"
 #include "ui/refcam-text.hpp"
@@ -228,17 +229,18 @@ void PtzDockWidget::setupUi()
     // Barra rápida de flujo de trabajo unificado (acceso directo a todas las ventanas)
     auto *wfRow = new QHBoxLayout();
     wfRow->setSpacing(4);
-    auto *wfExplorerBtn = new QPushButton(L("Workflow.BarExplorer"), this);
+    auto *wfExplorerBtn = new QPushButton(ui::makeIcon(ui::IconKind::Search), L("Workflow.BarExplorer"), this);
     wfExplorerBtn->setToolTip(L("Workflow.BarExplorerTip"));
-    auto *wfHdxBtn = new QPushButton(L("Workflow.BarHdx"), this);
+    auto *wfHdxBtn = new QPushButton(ui::makeIcon(ui::IconKind::Hdx), L("Workflow.BarHdx"), this);
     wfHdxBtn->setToolTip(L("Workflow.BarHdxTip"));
-    auto *wfRefBtn = new QPushButton(L("Workflow.BarRefCam"), this);
+    auto *wfRefBtn = new QPushButton(ui::makeIcon(ui::IconKind::Panorama), L("Workflow.BarRefCam"), this);
     wfRefBtn->setToolTip(L("Workflow.BarRefCamTip"));
-    auto *wfSyncBtn = new QPushButton(QStringLiteral("⏱ Sync A/V"), this);
+    auto *wfSyncBtn = new QPushButton(ui::makeIcon(ui::IconKind::Sync), QStringLiteral("Sync A/V"), this);
     wfSyncBtn->setToolTip(QStringLiteral("Analizar timestamps RTCP/NTP, auto-sincronizar y ajustar delay manual por canal."));
-    auto *wfMcpBtn = new QPushButton(L("Workflow.BarMcp"), this);
+    auto *wfMcpBtn = new QPushButton(ui::makeIcon(ui::IconKind::Mcp), L("Workflow.BarMcp"), this);
     wfMcpBtn->setToolTip(L("Workflow.BarMcpTip"));
-    auto *wfHelpBtn = new QPushButton(L("Workflow.BarHelp"), this);
+    auto *wfHelpBtn = new QPushButton(ui::makeIcon(ui::IconKind::Help), QString(), this);
+    wfHelpBtn->setMaximumWidth(32);
     wfHelpBtn->setToolTip(L("Workflow.BarHelpTip"));
     wfRow->addWidget(wfExplorerBtn);
     wfRow->addWidget(wfHdxBtn);
@@ -275,14 +277,14 @@ void PtzDockWidget::setupUi()
     m_digitalPtzCheck = new QCheckBox(QStringLiteral("PTZ Digital"), this);
     m_digitalPtzCheck->setToolTip(QStringLiteral(
         "Usar el joystick, flechas, zoom y Home para controlar el PTZ Digital (ePTZ en GPU) de la fuente."));
-    m_homeBtn = new QPushButton(QStringLiteral("⌂"), this);
-    m_homeBtn->setToolTip(QStringLiteral("Ir a posicion Home"));
-    m_homeBtn->setMaximumWidth(32);
-    m_refreshPosBtn = new QPushButton(QStringLiteral("↻"), this);
-    m_refreshPosBtn->setToolTip(QStringLiteral("Actualizar posicion PTZ actual"));
-    m_refreshPosBtn->setMaximumWidth(32);
-    m_settingsBtn = new QPushButton(QStringLiteral("⚙ Configurar"), this);
-    m_settingsBtn->setToolTip(QStringLiteral("Abrir configuracion de Kandao 360°, panoramica, zonas y joystick"));
+    m_homeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Home), QString(), this);
+    m_homeBtn->setToolTip(QStringLiteral("Ir a posición Home (o centrar PTZ Digital a 1×)"));
+    m_homeBtn->setMaximumWidth(34);
+    m_refreshPosBtn = new QPushButton(ui::makeIcon(ui::IconKind::Refresh), QString(), this);
+    m_refreshPosBtn->setToolTip(QStringLiteral("Actualizar posición PTZ actual desde la cámara"));
+    m_refreshPosBtn->setMaximumWidth(34);
+    m_settingsBtn = new QPushButton(ui::makeIcon(ui::IconKind::Settings), QStringLiteral("Configurar"), this);
+    m_settingsBtn->setToolTip(QStringLiteral("Abrir configuración de Kandao 360°, zonas audio→PTZ, panorámica y joystick"));
 
     camRow->addWidget(m_cameraCombo, 1);
     camRow->addWidget(m_followSceneCheck);
@@ -473,17 +475,23 @@ void PtzDockWidget::setupUi()
 void PtzDockWidget::buildSettingsDialog()
 {
     m_settingsDialog = new QDialog(this);
-    m_settingsDialog->setWindowTitle(QStringLiteral("Configuracion - Consola PTZ & Kandao 360°"));
-    m_settingsDialog->resize(520, 440);
+    m_settingsDialog->setWindowTitle(QStringLiteral("Configuración - Consola PTZ & Kandao 360°"));
+    m_settingsDialog->setMinimumSize(680, 500);
+    m_settingsDialog->resize(780, 580);
 
     auto *dlgLayout = new QVBoxLayout(m_settingsDialog);
+    dlgLayout->setSpacing(10);
     m_tabs = new QTabWidget(m_settingsDialog);
-    m_tabs->addTab(createKandaoSetupTab(m_tabs), QStringLiteral("Kandao 360° & Audio"));
-    m_tabs->addTab(createPanoramaSetupTab(m_tabs), QStringLiteral("Panoramica & ONVIF"));
-    m_tabs->addTab(createJoystickSetupTab(m_tabs), QStringLiteral("Joystick & Ejes"));
+    m_tabs->addTab(createKandaoSetupTab(m_tabs), ui::makeIcon(ui::IconKind::Panorama),
+                   QStringLiteral("Kandao 360° & Audio→PTZ"));
+    m_tabs->addTab(createPanoramaSetupTab(m_tabs), ui::makeIcon(ui::IconKind::Ptz),
+                   QStringLiteral("Panorámica & ONVIF"));
+    m_tabs->addTab(createJoystickSetupTab(m_tabs), ui::makeIcon(ui::IconKind::Settings),
+                   QStringLiteral("Joystick & Ejes"));
     dlgLayout->addWidget(m_tabs, 1);
 
-    auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), m_settingsDialog);
+    auto *closeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Close), QStringLiteral("Cerrar"), m_settingsDialog);
+    closeBtn->setToolTip(QStringLiteral("Cierra el panel de configuración."));
     connect(closeBtn, &QPushButton::clicked, m_settingsDialog, &QDialog::accept);
     dlgLayout->addWidget(closeBtn, 0, Qt::AlignRight);
 }
@@ -491,46 +499,39 @@ void PtzDockWidget::buildSettingsDialog()
 QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
 {
     auto *tab = new QWidget(parent);
-    auto *layout = new QVBoxLayout(tab);
-    layout->setSpacing(6);
+    auto *outerLayout = new QVBoxLayout(tab);
+    outerLayout->setSpacing(8);
 
     const KandaoSettings &ks = m_kandao.settings();
 
+    auto *subTabs = new QTabWidget(tab);
+
+    // ── Sub-tab 1: Conexión y Calibración 360° ──
+    auto *connTab = new QWidget(subTabs);
+    auto *layout = new QVBoxLayout(connTab);
+    layout->setSpacing(8);
+
     auto *urlRow = new QHBoxLayout();
-    urlRow->addWidget(new QLabel(QStringLiteral("URL Kandao:"), tab));
-    m_kandaoUrlEdit = new QLineEdit(ks.baseUrl, tab);
+    urlRow->addWidget(new QLabel(QStringLiteral("URL Kandao:"), connTab));
+    m_kandaoUrlEdit = new QLineEdit(ks.baseUrl, connTab);
+    m_kandaoUrlEdit->setToolTip(QStringLiteral("Dirección HTTP de Kandao MultiStreamer (ej. http://192.168.1.100:8088)"));
     urlRow->addWidget(m_kandaoUrlEdit, 1);
-    m_kandaoFindBtn = new QPushButton(QStringLiteral("Buscar en la red"), tab);
-    m_kandaoFindBtn->setToolTip(QStringLiteral("Busca la app Kandao MultiStreamer del celular de la Kandao (mDNS) "
-                                               "y la confirma con su /api/status"));
+    m_kandaoFindBtn = new QPushButton(ui::makeIcon(ui::IconKind::Search), QStringLiteral("Buscar en la red"), connTab);
+    m_kandaoFindBtn->setToolTip(QStringLiteral("Busca la app Kandao MultiStreamer en la red local (mDNS) y verifica /api/status"));
     connect(m_kandaoFindBtn, &QPushButton::clicked, this, &PtzDockWidget::onKandaoFindClicked);
     urlRow->addWidget(m_kandaoFindBtn);
     layout->addLayout(urlRow);
-    m_kandaoFindLabel = new QLabel(tab);
+
+    m_kandaoFindLabel = new QLabel(connTab);
     m_kandaoFindLabel->setWordWrap(true);
     m_kandaoFindLabel->setStyleSheet(QStringLiteral("color: #9ca3af;"));
     m_kandaoFindLabel->setVisible(false);
     layout->addWidget(m_kandaoFindLabel);
 
-    auto *lensRow = new QHBoxLayout();
-    lensRow->addWidget(new QLabel(QStringLiteral("Lente Izq:"), tab));
-    m_kandaoCamLeftEdit = new QLineEdit(ks.camLeftId, tab);
-    m_kandaoCamLeftEdit->setMaximumWidth(50);
-    lensRow->addWidget(m_kandaoCamLeftEdit);
-    lensRow->addWidget(new QLabel(QStringLiteral("Lente Der:"), tab));
-    m_kandaoCamRightEdit = new QLineEdit(ks.camRightId, tab);
-    m_kandaoCamRightEdit->setMaximumWidth(50);
-    lensRow->addWidget(m_kandaoCamRightEdit);
-    lensRow->addWidget(new QLabel(QStringLiteral("Radio:"), tab));
-    m_kandaoRadiusSpin = new QDoubleSpinBox(tab);
-    m_kandaoRadiusSpin->setRange(0.25, 0.80);
-    m_kandaoRadiusSpin->setSingleStep(0.01);
-    m_kandaoRadiusSpin->setDecimals(3);
-    m_kandaoRadiusSpin->setValue(ks.calibration.r1);
-    m_kandaoRadiusSpin->setToolTip(QStringLiteral("Radio normalizado del circulo fisheye (0.485 para Kandao 1080p)"));
-    lensRow->addWidget(m_kandaoRadiusSpin);
-    auto *previewLiveBtn = new QPushButton(QStringLiteral("▶ Ver Stitch 360° en vivo"), tab);
-    previewLiveBtn->setToolTip(QStringLiteral("Aplica la configuracion y muestra el panorama 360° cosido de ambas lentes en vivo"));
+    auto *actionRow = new QHBoxLayout();
+    actionRow->setSpacing(6);
+    auto *previewLiveBtn = new QPushButton(ui::makeIcon(ui::IconKind::Play), QStringLiteral("Ver Stitch 360° en vivo"), connTab);
+    previewLiveBtn->setToolTip(QStringLiteral("Aplica la configuración y muestra el panorama 360° cosido de ambas lentes en vivo"));
     connect(previewLiveBtn, &QPushButton::clicked, this, [this]() {
         onApplyKandaoSettingsClicked();
         if (m_kandaoLiveCheck && !m_kandaoLiveCheck->isChecked()) {
@@ -539,8 +540,7 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
             m_kandao.startLive();
         }
     });
-    lensRow->addWidget(previewLiveBtn);
-    auto *importCalibBtn = new QPushButton(QStringLiteral("Importar calibración de fábrica"), tab);
+    auto *importCalibBtn = new QPushButton(ui::makeIcon(ui::IconKind::Download), QStringLiteral("Importar calibración de fábrica"), connTab);
     importCalibBtn->setToolTip(QStringLiteral("Lee /api/kandao/calibration de la Kandao (refined.txt de fábrica) y aplica cx/cy/radio/roll/FOV"));
     connect(importCalibBtn, &QPushButton::clicked, this, [this]() {
         const QString base = m_kandaoUrlEdit ? m_kandaoUrlEdit->text().trimmed() : m_kandao.settings().baseUrl;
@@ -592,16 +592,75 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
             m_kandaoLiveCheck->setChecked(true);
         }
     });
-    lensRow->addWidget(importCalibBtn);
-    lensRow->addStretch();
-    layout->addLayout(lensRow);
+    actionRow->addWidget(previewLiveBtn);
+    actionRow->addWidget(importCalibBtn);
+    actionRow->addStretch(1);
+    layout->addLayout(actionRow);
 
-    m_kandaoPreviewLabel = new QLabel(QStringLiteral("Vista previa Stitch 360° (tocá 'Ver Stitch 360° en vivo' para calibrar ambas lentes)"), tab);
+    auto *grid = new QGridLayout();
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(6);
+
+    grid->addWidget(new QLabel(QStringLiteral("Lente Izq:"), connTab), 0, 0);
+    m_kandaoCamLeftEdit = new QLineEdit(ks.camLeftId, connTab);
+    m_kandaoCamLeftEdit->setMaximumWidth(64);
+    m_kandaoCamLeftEdit->setToolTip(QStringLiteral("ID de cámara fisheye izquierda en Kandao MultiStreamer (por defecto 2)"));
+    grid->addWidget(m_kandaoCamLeftEdit, 0, 1);
+
+    grid->addWidget(new QLabel(QStringLiteral("Lente Der:"), connTab), 0, 2);
+    m_kandaoCamRightEdit = new QLineEdit(ks.camRightId, connTab);
+    m_kandaoCamRightEdit->setMaximumWidth(64);
+    m_kandaoCamRightEdit->setToolTip(QStringLiteral("ID de cámara fisheye derecha en Kandao MultiStreamer (por defecto 3)"));
+    grid->addWidget(m_kandaoCamRightEdit, 0, 3);
+
+    grid->addWidget(new QLabel(QStringLiteral("Radio:"), connTab), 0, 4);
+    m_kandaoRadiusSpin = new QDoubleSpinBox(connTab);
+    m_kandaoRadiusSpin->setRange(0.25, 0.80);
+    m_kandaoRadiusSpin->setSingleStep(0.01);
+    m_kandaoRadiusSpin->setDecimals(3);
+    m_kandaoRadiusSpin->setValue(ks.calibration.r1);
+    m_kandaoRadiusSpin->setToolTip(QStringLiteral("Radio normalizado del círculo fisheye (0.485 para Kandao 1080p)"));
+    grid->addWidget(m_kandaoRadiusSpin, 0, 5);
+
+    grid->addWidget(new QLabel(QStringLiteral("Recorte Sup:"), connTab), 1, 0);
+    m_kandaoCropTopSpin = new QDoubleSpinBox(connTab);
+    m_kandaoCropTopSpin->setRange(0.0, 0.45);
+    m_kandaoCropTopSpin->setSingleStep(0.05);
+    m_kandaoCropTopSpin->setValue(ks.calibration.cropTop);
+    m_kandaoCropTopSpin->setToolTip(QStringLiteral("Fracción de techo recortada de la panorámica (0.00 a 0.45)"));
+    grid->addWidget(m_kandaoCropTopSpin, 1, 1);
+
+    grid->addWidget(new QLabel(QStringLiteral("Recorte Inf:"), connTab), 1, 2);
+    m_kandaoCropBottomSpin = new QDoubleSpinBox(connTab);
+    m_kandaoCropBottomSpin->setRange(0.0, 0.45);
+    m_kandaoCropBottomSpin->setSingleStep(0.05);
+    m_kandaoCropBottomSpin->setValue(ks.calibration.cropBottom);
+    m_kandaoCropBottomSpin->setToolTip(QStringLiteral("Fracción de piso/mesa recortada de la panorámica (0.00 a 0.45)"));
+    grid->addWidget(m_kandaoCropBottomSpin, 1, 3);
+
+    grid->addWidget(new QLabel(QStringLiteral("FOV (°):"), connTab), 1, 4);
+    m_kandaoFovSpin = new QDoubleSpinBox(connTab);
+    m_kandaoFovSpin->setRange(160.0, 230.0);
+    m_kandaoFovSpin->setValue(ks.calibration.fovDeg);
+    m_kandaoFovSpin->setToolTip(QStringLiteral("Campo de visión de cada lente fisheye en grados (típico 200°–205°)"));
+    grid->addWidget(m_kandaoFovSpin, 1, 5);
+
+    grid->addWidget(new QLabel(QStringLiteral("Yaw (°):"), connTab), 2, 0);
+    m_kandaoYawSpin = new QDoubleSpinBox(connTab);
+    m_kandaoYawSpin->setRange(0.0, 359.0);
+    m_kandaoYawSpin->setValue(ks.calibration.yawOffsetDeg);
+    m_kandaoYawSpin->setToolTip(QStringLiteral("Desplazamiento horizontal global para centrar la vista 360°"));
+    grid->addWidget(m_kandaoYawSpin, 2, 1);
+
+    layout->addLayout(grid);
+
+    m_kandaoPreviewLabel = new QLabel(QStringLiteral("Vista previa Stitch 360° (pulsá «Ver Stitch 360° en vivo» para ver ambas lentes cosidas)"), connTab);
     m_kandaoPreviewLabel->setAlignment(Qt::AlignCenter);
+    m_kandaoPreviewLabel->setWordWrap(true);
     m_kandaoPreviewLabel->setMinimumHeight(140);
-    m_kandaoPreviewLabel->setMaximumHeight(200);
+    m_kandaoPreviewLabel->setMaximumHeight(210);
     m_kandaoPreviewLabel->setStyleSheet(QStringLiteral("background:#0f172a;color:#94a3b8;border:1px solid #334155;border-radius:6px;"));
-    layout->addWidget(m_kandaoPreviewLabel);
+    layout->addWidget(m_kandaoPreviewLabel, 1);
 
     connect(&m_kandao, &KandaoClient::livePanoramaReady, this, [this](const QImage &pano) {
         if (!m_kandaoPreviewLabel || !m_kandaoPreviewLabel->isVisible() || pano.isNull()) return;
@@ -612,34 +671,6 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
         }
     });
 
-    auto *calibRow = new QHBoxLayout();
-    calibRow->addWidget(new QLabel(QStringLiteral("Recorte Sup:"), tab));
-    m_kandaoCropTopSpin = new QDoubleSpinBox(tab);
-    m_kandaoCropTopSpin->setRange(0.0, 0.45);
-    m_kandaoCropTopSpin->setSingleStep(0.05);
-    m_kandaoCropTopSpin->setValue(ks.calibration.cropTop);
-    calibRow->addWidget(m_kandaoCropTopSpin);
-
-    calibRow->addWidget(new QLabel(QStringLiteral("Inf:"), tab));
-    m_kandaoCropBottomSpin = new QDoubleSpinBox(tab);
-    m_kandaoCropBottomSpin->setRange(0.0, 0.45);
-    m_kandaoCropBottomSpin->setSingleStep(0.05);
-    m_kandaoCropBottomSpin->setValue(ks.calibration.cropBottom);
-    calibRow->addWidget(m_kandaoCropBottomSpin);
-
-    calibRow->addWidget(new QLabel(QStringLiteral("FOV:"), tab));
-    m_kandaoFovSpin = new QDoubleSpinBox(tab);
-    m_kandaoFovSpin->setRange(160.0, 230.0);
-    m_kandaoFovSpin->setValue(ks.calibration.fovDeg);
-    calibRow->addWidget(m_kandaoFovSpin);
-
-    calibRow->addWidget(new QLabel(QStringLiteral("Yaw:"), tab));
-    m_kandaoYawSpin = new QDoubleSpinBox(tab);
-    m_kandaoYawSpin->setRange(0.0, 359.0);
-    m_kandaoYawSpin->setValue(ks.calibration.yawOffsetDeg);
-    calibRow->addWidget(m_kandaoYawSpin);
-    layout->addLayout(calibRow);
-
     auto liveApply = [this](double) { onApplyKandaoSettingsClicked(); };
     connect(m_kandaoCropTopSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
     connect(m_kandaoCropBottomSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
@@ -647,26 +678,47 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
     connect(m_kandaoYawSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
     connect(m_kandaoRadiusSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
 
+    subTabs->addTab(connTab, ui::makeIcon(ui::IconKind::Panorama), QStringLiteral("Conexión y Stitch 360°"));
+
+    // ── Sub-tab 2: Zonas de Audio (DOA) → PTZ ──
+    auto *zonesTab = new QWidget(subTabs);
+    auto *zLay = new QVBoxLayout(zonesTab);
+    zLay->setSpacing(8);
+
+    auto *zInfo = new QLabel(
+        QStringLiteral("Vinculá cada sector angular de micrófonos de la Kandao (0°–360°) con un preset visual de tu PTZ. "
+                       "Cuando alguien hable sostenidamente en esa zona, el sistema sugerirá o disparará el preset automáticamente."),
+        zonesTab);
+    zInfo->setWordWrap(true);
+    zInfo->setStyleSheet(QStringLiteral("color: #9ca3af;"));
+    zLay->addWidget(zInfo);
+
     auto *timingRow = new QHBoxLayout();
-    timingRow->addWidget(new QLabel(QStringLiteral("Hold voz (ms):"), tab));
-    m_kandaoHoldSpin = new QSpinBox(tab);
+    timingRow->setSpacing(8);
+    timingRow->addWidget(new QLabel(QStringLiteral("Hold voz (ms):"), zonesTab));
+    m_kandaoHoldSpin = new QSpinBox(zonesTab);
     m_kandaoHoldSpin->setRange(100, 5000);
     m_kandaoHoldSpin->setSingleStep(100);
     m_kandaoHoldSpin->setValue(ks.holdMs);
+    m_kandaoHoldSpin->setToolTip(QStringLiteral("Tiempo mínimo continuo de voz en una zona antes de activar la PTZ."));
     timingRow->addWidget(m_kandaoHoldSpin);
-    timingRow->addWidget(new QLabel(QStringLiteral("Cooldown (ms):"), tab));
-    m_kandaoCooldownSpin = new QSpinBox(tab);
+
+    timingRow->addWidget(new QLabel(QStringLiteral("Cooldown (ms):"), zonesTab));
+    m_kandaoCooldownSpin = new QSpinBox(zonesTab);
     m_kandaoCooldownSpin->setRange(500, 15000);
     m_kandaoCooldownSpin->setSingleStep(250);
     m_kandaoCooldownSpin->setValue(ks.cooldownMs);
+    m_kandaoCooldownSpin->setToolTip(QStringLiteral("Pausa mínima entre dos cambios automáticos de PTZ para evitar saltos constantes."));
     timingRow->addWidget(m_kandaoCooldownSpin);
-    layout->addLayout(timingRow);
+    timingRow->addStretch(1);
+    zLay->addLayout(timingRow);
 
-    layout->addWidget(new QLabel(QStringLiteral("Zonas de audio (doble clic para asignar el preset visual seleccionado):"), tab));
-    m_kandaoZonesList = new QListWidget(tab);
+    m_kandaoZonesList = new QListWidget(zonesTab);
+    m_kandaoZonesList->setToolTip(QStringLiteral("Hacé doble clic o pulsá «Asignar preset seleccionado» para vincular la zona con un preset visual."));
     for (const auto &z : ks.zones) {
         auto *item = new QListWidgetItem(
-            QStringLiteral("%1  [%2° - %3°] -> Preset: %4")
+            ui::makeIcon(ui::IconKind::Audio),
+            QStringLiteral("%1  [%2° - %3°]  →  Preset: %4")
                 .arg(z.name)
                 .arg(z.startAngleDeg, 0, 'f', 0)
                 .arg(z.endAngleDeg, 0, 'f', 0)
@@ -674,12 +726,12 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
             m_kandaoZonesList);
         item->setData(Qt::UserRole, z.id);
     }
-    layout->addWidget(m_kandaoZonesList, 1);
+    zLay->addWidget(m_kandaoZonesList, 1);
 
-    connect(m_kandaoZonesList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+    auto assignZoneFn = [this](QListWidgetItem *item) {
         if (!item || !m_visualPresetsList || !m_visualPresetsList->currentItem()) {
             if (m_statusLabel) {
-                m_statusLabel->setText(QStringLiteral("Selecciona primero un preset visual en la consola para asignarlo a la zona."));
+                m_statusLabel->setText(QStringLiteral("Seleccioná primero un preset visual en la consola para asignarlo a la zona."));
             }
             return;
         }
@@ -692,7 +744,7 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
             if (z.id == zoneId) {
                 z.targetPresetId = presetId;
                 z.targetCameraUuid = cam.sourceUuid;
-                item->setText(QStringLiteral("%1  [%2° - %3°] -> Preset: %4")
+                item->setText(QStringLiteral("%1  [%2° - %3°]  →  Preset: %4")
                                   .arg(z.name)
                                   .arg(z.startAngleDeg, 0, 'f', 0)
                                   .arg(z.endAngleDeg, 0, 'f', 0)
@@ -703,11 +755,51 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
         m_kandao.setSettings(ksCur);
         m_kandao.saveSettingsToFile(kandaoConfigFilePath());
         m_panoramaView->setAudioZones(ksCur.zones, ksCur.calibration.yawOffsetDeg);
-    });
+    };
 
-    auto *applyBtn = new QPushButton(QStringLiteral("Guardar y aplicar configuracion Kandao"), tab);
+    connect(m_kandaoZonesList, &QListWidget::itemDoubleClicked, this, assignZoneFn);
+
+    auto *zoneBtnRow = new QHBoxLayout();
+    auto *assignBtn = new QPushButton(ui::makeIcon(ui::IconKind::Check), QStringLiteral("Asignar preset seleccionado"), zonesTab);
+    assignBtn->setToolTip(QStringLiteral("Vincula la zona de audio seleccionada con el preset visual activo en la consola."));
+    connect(assignBtn, &QPushButton::clicked, this, [this, assignZoneFn]() {
+        assignZoneFn(m_kandaoZonesList ? m_kandaoZonesList->currentItem() : nullptr);
+    });
+    auto *clearZoneBtn = new QPushButton(ui::makeIcon(ui::IconKind::Trash), QStringLiteral("Quitar asignación"), zonesTab);
+    clearZoneBtn->setToolTip(QStringLiteral("Desvincula el preset asignado a la zona seleccionada."));
+    connect(clearZoneBtn, &QPushButton::clicked, this, [this]() {
+        QListWidgetItem *item = m_kandaoZonesList ? m_kandaoZonesList->currentItem() : nullptr;
+        if (!item) return;
+        const QString zoneId = item->data(Qt::UserRole).toString();
+        KandaoSettings ksCur = m_kandao.settings();
+        for (auto &z : ksCur.zones) {
+            if (z.id == zoneId) {
+                z.targetPresetId.clear();
+                z.targetCameraUuid.clear();
+                item->setText(QStringLiteral("%1  [%2° - %3°]  →  Preset: (sin asignar)")
+                                  .arg(z.name)
+                                  .arg(z.startAngleDeg, 0, 'f', 0)
+                                  .arg(z.endAngleDeg, 0, 'f', 0));
+                break;
+            }
+        }
+        m_kandao.setSettings(ksCur);
+        m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+        m_panoramaView->setAudioZones(ksCur.zones, ksCur.calibration.yawOffsetDeg);
+    });
+    zoneBtnRow->addWidget(assignBtn);
+    zoneBtnRow->addWidget(clearZoneBtn);
+    zoneBtnRow->addStretch(1);
+    zLay->addLayout(zoneBtnRow);
+
+    subTabs->addTab(zonesTab, ui::makeIcon(ui::IconKind::Audio), QStringLiteral("Zonas de Audio (DOA) → PTZ"));
+
+    outerLayout->addWidget(subTabs, 1);
+
+    auto *applyBtn = new QPushButton(ui::makeIcon(ui::IconKind::Save), QStringLiteral("Guardar y aplicar configuración Kandao"), tab);
+    applyBtn->setToolTip(QStringLiteral("Guarda todos los parámetros de Kandao 360° y zonas de audio en disco y los aplica en vivo."));
     connect(applyBtn, &QPushButton::clicked, this, &PtzDockWidget::onApplyKandaoSettingsClicked);
-    layout->addWidget(applyBtn);
+    outerLayout->addWidget(applyBtn);
 
     return tab;
 }

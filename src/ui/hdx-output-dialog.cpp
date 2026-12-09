@@ -3,6 +3,7 @@
 #include "core/hdx-client.hpp"
 #include "output/hdx-srt-sender.hpp"
 #include "ui/refcam-text.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <obs.h>
 
@@ -64,11 +65,11 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     auto *leftLayout = new QVBoxLayout(leftBox);
 
     auto *leftTop = new QHBoxLayout();
-    auto *scanBtn = new QPushButton(L("Hdx.ScanMdns"), leftBox);
+    auto *scanBtn = new QPushButton(ui::makeIcon(ui::IconKind::Search), L("Hdx.ScanMdns"), leftBox);
     scanBtn->setToolTip(L("Hdx.ScanMdnsTip"));
-    auto *addBtn = new QPushButton(L("Hdx.Add"), leftBox);
+    auto *addBtn = new QPushButton(ui::makeIcon(ui::IconKind::Add), L("Hdx.Add"), leftBox);
     addBtn->setToolTip(L("Hdx.AddTip"));
-    auto *remBtn = new QPushButton(L("Hdx.Remove"), leftBox);
+    auto *remBtn = new QPushButton(ui::makeIcon(ui::IconKind::Trash), L("Hdx.Remove"), leftBox);
     remBtn->setToolTip(L("Hdx.RemoveTip"));
     leftTop->addWidget(scanBtn);
     leftTop->addWidget(addBtn);
@@ -78,7 +79,7 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     m_deviceList = new QListWidget(leftBox);
     leftLayout->addWidget(m_deviceList, 1);
 
-    auto *stopAllBtn = new QPushButton(L("Hdx.StopAll"), leftBox);
+    auto *stopAllBtn = new QPushButton(ui::makeIcon(ui::IconKind::Close), L("Hdx.StopAll"), leftBox);
     stopAllBtn->setToolTip(L("Hdx.StopAllTip"));
     leftLayout->addWidget(stopAllBtn);
 
@@ -104,11 +105,11 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     connForm->addRow(L("Hdx.Secret"), m_secret);
 
     auto *connBtns = new QHBoxLayout();
-    auto *provisionBtn = new QPushButton(L("Hdx.ProvisionBtn"), connBox);
+    auto *provisionBtn = new QPushButton(ui::makeIcon(ui::IconKind::Magic), L("Hdx.ProvisionBtn"), connBox);
     provisionBtn->setToolTip(L("Hdx.ProvisionTip"));
-    auto *fetchBtn = new QPushButton(L("Hdx.FetchBtn"), connBox);
+    auto *fetchBtn = new QPushButton(ui::makeIcon(ui::IconKind::Refresh), L("Hdx.FetchBtn"), connBox);
     fetchBtn->setToolTip(L("Hdx.FetchTip"));
-    m_dvi2ModeBtn = new QPushButton(L("Hdx.Dvi2ModeBtn"), connBox);
+    m_dvi2ModeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Hdx), L("Hdx.Dvi2ModeBtn"), connBox);
     m_dvi2ModeBtn->setToolTip(L("Hdx.Dvi2ModeTip"));
     connBtns->addWidget(provisionBtn);
     connBtns->addWidget(fetchBtn);
@@ -178,7 +179,7 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     outForm->addRow(L("Hdx.Latency"), m_latencyMs);
     outForm->addRow(QString(), m_enableAudio);
     outTabLayout->addWidget(outBox, 1);
-    tabs->addTab(outTab, L("Hdx.TabOutputs"));
+    tabs->addTab(outTab, ui::makeIcon(ui::IconKind::Hdx), L("Hdx.TabOutputs"));
 
     // Tab 2: Hardware Audio Matrix (/api/v1/audio/matrix & PATCH /api/v1/audio)
     auto *audioTab = new QWidget(tabs);
@@ -188,11 +189,11 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     audioLayout->addWidget(audioIntro);
 
     auto *audioBtnRow = new QHBoxLayout();
-    auto *audioReadBtn = new QPushButton(L("Hdx.AudioReadBtn"), audioTab);
+    auto *audioReadBtn = new QPushButton(ui::makeIcon(ui::IconKind::Refresh), L("Hdx.AudioReadBtn"), audioTab);
     audioReadBtn->setToolTip(L("Hdx.AudioReadTip"));
-    auto *audioPutBtn = new QPushButton(L("Hdx.AudioApplyPutBtn"), audioTab);
+    auto *audioPutBtn = new QPushButton(ui::makeIcon(ui::IconKind::Save), L("Hdx.AudioApplyPutBtn"), audioTab);
     audioPutBtn->setToolTip(L("Hdx.AudioApplyPutTip"));
-    auto *audioPatchBtn = new QPushButton(L("Hdx.AudioApplyPatchBtn"), audioTab);
+    auto *audioPatchBtn = new QPushButton(ui::makeIcon(ui::IconKind::Check), L("Hdx.AudioApplyPatchBtn"), audioTab);
     audioPatchBtn->setToolTip(L("Hdx.AudioApplyPatchTip"));
     audioBtnRow->addWidget(audioReadBtn);
     audioBtnRow->addWidget(audioPutBtn);
@@ -208,7 +209,7 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     m_audioStatusLabel = new QLabel(audioTab);
     m_audioStatusLabel->setWordWrap(true);
     audioLayout->addWidget(m_audioStatusLabel);
-    tabs->addTab(audioTab, L("Hdx.TabAudio"));
+    tabs->addTab(audioTab, ui::makeIcon(ui::IconKind::Audio), L("Hdx.TabAudio"));
 
     rightLayout->addWidget(tabs, 1);
 
@@ -219,11 +220,11 @@ HdxOutputDialog::HdxOutputDialog(QWidget *parent, const QString &selectDeviceId)
     root->addWidget(splitter, 1);
 
     auto *bottom = new QHBoxLayout();
-    auto *helpBtn = new QPushButton(L("Hdx.HelpBtn"), this);
+    auto *helpBtn = new QPushButton(ui::makeIcon(ui::IconKind::Help), L("Hdx.HelpBtn"), this);
     helpBtn->setToolTip(L("Hdx.HelpTip"));
     bottom->addWidget(helpBtn);
     bottom->addStretch();
-    auto *closeBtn = new QPushButton(L("Hdx.Close"), this);
+    auto *closeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Close), L("Hdx.Close"), this);
     bottom->addWidget(closeBtn);
     root->addLayout(bottom);
 

@@ -1,6 +1,7 @@
 #include "face-tracking-settings-dialog.hpp"
 
 #include "ui/refcam-text.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -14,6 +15,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace netdev {
@@ -24,21 +26,82 @@ FaceTrackingSettingsDialog::FaceTrackingSettingsDialog(const FaceTrackingSetting
     : QDialog(parent), m_s(settings), m_ptzKey(ptzKey)
 {
     setWindowTitle(L("FaceTrack.Settings.Title"));
+    setMinimumSize(560, 420);
+    resize(620, 460);
     auto *root = new QVBoxLayout(this);
+    root->setSpacing(10);
 
-    // Models -----------------------------------------------------------------------------
-    auto *models = new QGroupBox(L("FaceTrack.Settings.Models"), this);
+    auto *tabs = new QTabWidget(this);
+
+    // Tab 1: Comportamiento y Seguimiento ------------------------------------------------
+    auto *beh = new QWidget(tabs);
+    auto *bf = new QFormLayout(beh);
+    bf->setSpacing(8);
+    m_keepOnProgram = new QCheckBox(L("FaceTrack.Settings.KeepOnProgram"), beh);
+    m_keepOnProgram->setChecked(m_s.keepTrackingOnProgram);
+    m_keepOnProgram->setToolTip(L("FaceTrack.Settings.KeepOnProgramTip"));
+    bf->addRow(m_keepOnProgram);
+    m_control = new QComboBox(beh);
+    m_control->addItem(L("FaceTrack.Settings.Continuous"));
+    m_control->addItem(L("FaceTrack.Settings.Absolute"));
+    m_control->setCurrentIndex(m_s.absoluteSteps ? 1 : 0);
+    m_control->setToolTip(L("FaceTrack.Settings.ControlTip"));
+    bf->addRow(L("FaceTrack.Settings.Control"), m_control);
+    m_maxSpeed = new QDoubleSpinBox(beh);
+    m_maxSpeed->setRange(0.1, 5.0);
+    m_maxSpeed->setSingleStep(0.1);
+    m_maxSpeed->setValue(m_s.maxSpeedViews);
+    m_maxSpeed->setSuffix(L("FaceTrack.Settings.ViewsPerSec"));
+    m_maxSpeed->setToolTip(QStringLiteral("Velocidad máxima de giro de la PTZ durante el seguimiento."));
+    bf->addRow(L("FaceTrack.Settings.MaxSpeed"), m_maxSpeed);
+    m_searchTimeout = new QSpinBox(beh);
+    m_searchTimeout->setRange(2, 600);
+    m_searchTimeout->setValue(static_cast<int>(m_s.searchTimeoutSec));
+    m_searchTimeout->setSuffix(QStringLiteral(" s"));
+    m_searchTimeout->setToolTip(L("FaceTrack.Settings.SearchTimeoutTip"));
+    bf->addRow(L("FaceTrack.Settings.SearchTimeout"), m_searchTimeout);
+    m_refFps = new QSpinBox(beh);
+    m_refFps->setRange(1, 30);
+    m_refFps->setValue(m_s.referenceFps);
+    m_refFps->setSuffix(QStringLiteral(" fps"));
+    m_refFps->setToolTip(QStringLiteral("Frecuencia de análisis facial sobre la cámara de referencia (Kandao 360°)."));
+    bf->addRow(L("FaceTrack.Settings.RefFps"), m_refFps);
+    m_ptzFps = new QSpinBox(beh);
+    m_ptzFps->setRange(1, 30);
+    m_ptzFps->setValue(m_s.ptzFps);
+    m_ptzFps->setSuffix(QStringLiteral(" fps"));
+    m_ptzFps->setToolTip(QStringLiteral("Frecuencia de análisis facial sobre el video de la cámara PTZ."));
+    bf->addRow(L("FaceTrack.Settings.PtzFps"), m_ptzFps);
+    m_latency = new QSpinBox(beh);
+    m_latency->setRange(0, 5000);
+    m_latency->setSingleStep(50);
+    m_latency->setSuffix(QStringLiteral(" ms"));
+    m_latency->setValue(m_s.latencyFor(ptzKey));
+    m_latency->setToolTip(L("FaceTrack.Settings.LatencyTip"));
+    m_latency->setEnabled(!ptzKey.isEmpty());
+    bf->addRow(L("FaceTrack.Settings.Latency").arg(ptzName.isEmpty() ? QStringLiteral("-") : ptzName), m_latency);
+    m_showPtzView = new QCheckBox(L("FaceTrack.Settings.ShowPtzView"), beh);
+    m_showPtzView->setChecked(m_s.showPtzView);
+    m_showPtzView->setToolTip(QStringLiteral("Muestra una vista previa en vivo de la PTZ dentro del Dock de Referencia."));
+    bf->addRow(m_showPtzView);
+    tabs->addTab(beh, ui::makeIcon(ui::IconKind::Ptz), L("FaceTrack.Settings.Behaviour"));
+
+    // Tab 2: Modelos IA y Motor ONNX (avanzado) ------------------------------------------
+    auto *models = new QWidget(tabs);
     auto *mf = new QFormLayout(models);
+    mf->setSpacing(8);
     m_detector = new QComboBox(models);
     m_detector->addItem(L("FaceTrack.Settings.YuNet"));
     m_detector->addItem(L("FaceTrack.Settings.Scrfd"));
     m_detector->setCurrentIndex(m_s.detector == facetrack::DetectorKind::Scrfd ? 1 : 0);
+    m_detector->setToolTip(QStringLiteral("Modelo de detección de rostros (YuNet incluido por defecto)."));
     mf->addRow(L("FaceTrack.Settings.Detector"), m_detector);
     m_detectorPath = pathRow(mf, L("FaceTrack.Settings.ModelFile"), m_s.detectorModel, QStringLiteral("ONNX (*.onnx)"));
     m_recognizer = new QComboBox(models);
     m_recognizer->addItem(L("FaceTrack.Settings.SFace"));
     m_recognizer->addItem(L("FaceTrack.Settings.ArcFace"));
     m_recognizer->setCurrentIndex(m_s.embedder == facetrack::EmbedderKind::ArcFace ? 1 : 0);
+    m_recognizer->setToolTip(QStringLiteral("Modelo de reconocimiento de identidad facial (SFace incluido por defecto)."));
     mf->addRow(L("FaceTrack.Settings.Recognizer"), m_recognizer);
     m_recognizerPath =
         pathRow(mf, L("FaceTrack.Settings.ModelFile"), m_s.embedderModel, QStringLiteral("ONNX (*.onnx)"));
@@ -64,62 +127,25 @@ FaceTrackingSettingsDialog::FaceTrackingSettingsDialog(const FaceTrackingSetting
     m_threads = new QSpinBox(models);
     m_threads->setRange(1, 16);
     m_threads->setValue(m_s.threads);
+    m_threads->setToolTip(QStringLiteral("Cantidad de hilos de CPU para inferencia ONNX."));
     mf->addRow(L("FaceTrack.Settings.Threads"), m_threads);
     auto *status = new QLabel(engineStatus, models);
     status->setWordWrap(true);
     status->setStyleSheet(QStringLiteral("color: #9ca3af;"));
     mf->addRow(status);
-    root->addWidget(models);
+    tabs->addTab(models, ui::makeIcon(ui::IconKind::Settings), L("FaceTrack.Settings.Models"));
 
-    // Behaviour --------------------------------------------------------------------------
-    auto *beh = new QGroupBox(L("FaceTrack.Settings.Behaviour"), this);
-    auto *bf = new QFormLayout(beh);
-    m_keepOnProgram = new QCheckBox(L("FaceTrack.Settings.KeepOnProgram"), beh);
-    m_keepOnProgram->setChecked(m_s.keepTrackingOnProgram);
-    m_keepOnProgram->setToolTip(L("FaceTrack.Settings.KeepOnProgramTip"));
-    bf->addRow(m_keepOnProgram);
-    m_control = new QComboBox(beh);
-    m_control->addItem(L("FaceTrack.Settings.Continuous"));
-    m_control->addItem(L("FaceTrack.Settings.Absolute"));
-    m_control->setCurrentIndex(m_s.absoluteSteps ? 1 : 0);
-    m_control->setToolTip(L("FaceTrack.Settings.ControlTip"));
-    bf->addRow(L("FaceTrack.Settings.Control"), m_control);
-    m_maxSpeed = new QDoubleSpinBox(beh);
-    m_maxSpeed->setRange(0.1, 5.0);
-    m_maxSpeed->setSingleStep(0.1);
-    m_maxSpeed->setValue(m_s.maxSpeedViews);
-    m_maxSpeed->setSuffix(L("FaceTrack.Settings.ViewsPerSec"));
-    bf->addRow(L("FaceTrack.Settings.MaxSpeed"), m_maxSpeed);
-    m_searchTimeout = new QSpinBox(beh);
-    m_searchTimeout->setRange(2, 600);
-    m_searchTimeout->setValue(static_cast<int>(m_s.searchTimeoutSec));
-    m_searchTimeout->setSuffix(QStringLiteral(" s"));
-    m_searchTimeout->setToolTip(L("FaceTrack.Settings.SearchTimeoutTip"));
-    bf->addRow(L("FaceTrack.Settings.SearchTimeout"), m_searchTimeout);
-    m_refFps = new QSpinBox(beh);
-    m_refFps->setRange(1, 30);
-    m_refFps->setValue(m_s.referenceFps);
-    m_refFps->setSuffix(QStringLiteral(" fps"));
-    bf->addRow(L("FaceTrack.Settings.RefFps"), m_refFps);
-    m_ptzFps = new QSpinBox(beh);
-    m_ptzFps->setRange(1, 30);
-    m_ptzFps->setValue(m_s.ptzFps);
-    m_ptzFps->setSuffix(QStringLiteral(" fps"));
-    bf->addRow(L("FaceTrack.Settings.PtzFps"), m_ptzFps);
-    m_latency = new QSpinBox(beh);
-    m_latency->setRange(0, 5000);
-    m_latency->setSingleStep(50);
-    m_latency->setSuffix(QStringLiteral(" ms"));
-    m_latency->setValue(m_s.latencyFor(ptzKey));
-    m_latency->setToolTip(L("FaceTrack.Settings.LatencyTip"));
-    m_latency->setEnabled(!ptzKey.isEmpty());
-    bf->addRow(L("FaceTrack.Settings.Latency").arg(ptzName.isEmpty() ? QStringLiteral("-") : ptzName), m_latency);
-    m_showPtzView = new QCheckBox(L("FaceTrack.Settings.ShowPtzView"), beh);
-    m_showPtzView->setChecked(m_s.showPtzView);
-    bf->addRow(m_showPtzView);
-    root->addWidget(beh);
+    root->addWidget(tabs, 1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    if (QPushButton *okB = buttons->button(QDialogButtonBox::Ok)) {
+        okB->setIcon(ui::makeIcon(ui::IconKind::Check));
+        okB->setToolTip(QStringLiteral("Aplica y guarda los ajustes de seguimiento facial."));
+    }
+    if (QPushButton *canB = buttons->button(QDialogButtonBox::Cancel)) {
+        canB->setIcon(ui::makeIcon(ui::IconKind::Close));
+        canB->setToolTip(QStringLiteral("Cancela sin guardar cambios."));
+    }
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);

@@ -1,6 +1,7 @@
 #include "ui/sync-analyzer-dialog.hpp"
 
 #include "core/kandao-panorama-hub.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <obs.h>
 
@@ -90,19 +91,20 @@ SyncAnalyzerDialog::SyncAnalyzerDialog(QWidget *parent)
 
     // Barra de acciones principales
     auto *topBar = new QHBoxLayout();
-    m_analyzeBtn = new QPushButton(QStringLiteral("⏱ Analizar tiempos (RTCP/NTP)"), this);
+    topBar->setSpacing(6);
+    m_analyzeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Sync), QStringLiteral("Analizar tiempos (RTCP/NTP)"), this);
     m_analyzeBtn->setToolTip(QStringLiteral(
         "Sondea durante ~2.4 s todas las fuentes RTSP de video y audio leyendo RTCP Sender Reports (NTP 64-bit)."));
-    m_autoSyncBtn = new QPushButton(QStringLiteral("✨ Auto-sincronizar todo"), this);
+    m_autoSyncBtn = new QPushButton(ui::makeIcon(ui::IconKind::Magic), QStringLiteral("Auto-sincronizar todo"), this);
     m_autoSyncBtn->setToolTip(QStringLiteral(
         "Alinea automáticamente las fuentes con RTCP/NTP agregando Render Delay (video) y Sync Offset (audio) "
         "respecto a la fuente más lenta."));
     m_autoSyncBtn->setEnabled(false);
 
-    m_resetBtn = new QPushButton(QStringLiteral("↺ Restablecer offsets (0 ms)"), this);
+    m_resetBtn = new QPushButton(ui::makeIcon(ui::IconKind::Reset), QStringLiteral("Restablecer offsets (0 ms)"), this);
     m_resetBtn->setToolTip(QStringLiteral("Pone todos los retardos de video y offsets de audio en 0 ms."));
 
-    m_refreshBtn = new QPushButton(QStringLiteral("Actualizar fuentes"), this);
+    m_refreshBtn = new QPushButton(ui::makeIcon(ui::IconKind::Refresh), QStringLiteral("Actualizar fuentes"), this);
     m_refreshBtn->setToolTip(QStringLiteral("Vuelve a leer la lista de fuentes activas de OBS."));
 
     topBar->addWidget(m_analyzeBtn);
@@ -140,7 +142,8 @@ SyncAnalyzerDialog::SyncAnalyzerDialog(QWidget *parent)
     auto *bottomBar = new QHBoxLayout();
     m_statusLabel = new QLabel(QStringLiteral("Listo. Hacé clic en «Analizar tiempos» para medir RTCP/NTP."), this);
     m_statusLabel->setWordWrap(true);
-    auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), this);
+    auto *closeBtn = new QPushButton(ui::makeIcon(ui::IconKind::Close), QStringLiteral("Cerrar"), this);
+    closeBtn->setToolTip(QStringLiteral("Cierra el analizador de sincronización A/V."));
     bottomBar->addWidget(m_statusLabel, 1);
     bottomBar->addWidget(closeBtn);
     root->addLayout(bottomBar);

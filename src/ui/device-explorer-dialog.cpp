@@ -6,6 +6,7 @@
 #include "output/hdx-srt-sender.hpp"
 #include "ui/hdx-output-dialog.hpp"
 #include "ui/refcam-text.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -121,7 +122,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     auto *scanLayout = new QVBoxLayout(scanGroup);
 
     auto *topScanRow = new QHBoxLayout();
-    m_scanBtn = new QPushButton(L("Explorer.ScanBtn"), scanGroup);
+    m_scanBtn = new QPushButton(ui::makeIcon(ui::IconKind::Search), L("Explorer.ScanBtn"), scanGroup);
     m_scanBtn->setToolTip(L("Explorer.ScanBtnTip"));
     m_protocolFilter = new QComboBox(scanGroup);
     m_protocolFilter->setToolTip(L("Explorer.FilterTip"));
@@ -149,7 +150,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     m_manualPortSpin->setRange(1, 65535);
     m_manualPortSpin->setValue(80);
     m_manualPortSpin->setPrefix(QStringLiteral(":"));
-    m_manualAddBtn = new QPushButton(L("Explorer.ManualAdd"), scanGroup);
+    m_manualAddBtn = new QPushButton(ui::makeIcon(ui::IconKind::Add), L("Explorer.ManualAdd"), scanGroup);
     m_manualAddBtn->setToolTip(L("Explorer.ManualAddTip"));
     manualRow->addWidget(m_manualHostEdit, 1);
     manualRow->addWidget(m_manualPortSpin);
@@ -204,7 +205,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
     m_passEdit->setText(initialConfig.password);
     m_showPassBtn = new QPushButton(L("Explorer.Show"), authGroup);
     m_showPassBtn->setCheckable(true);
-    m_inspectBtn = new QPushButton(L("Explorer.InspectBtn"), authGroup);
+    m_inspectBtn = new QPushButton(ui::makeIcon(ui::IconKind::Refresh), L("Explorer.InspectBtn"), authGroup);
     m_inspectBtn->setToolTip(L("Explorer.InspectBtnTip"));
     m_inspectBtn->setEnabled(false);
 
@@ -232,7 +233,7 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     auto *snapBar = new QHBoxLayout();
     m_snapshotStatusLabel = new QLabel(QString(), snapGroup);
-    m_refreshSnapBtn = new QPushButton(QStringLiteral("Actualizar captura"), snapGroup);
+    m_refreshSnapBtn = new QPushButton(ui::makeIcon(ui::IconKind::Camera), QStringLiteral("Actualizar captura"), snapGroup);
     m_refreshSnapBtn->setEnabled(false);
     snapBar->addWidget(m_snapshotStatusLabel, 1);
     snapBar->addWidget(m_refreshSnapBtn);
@@ -296,21 +297,21 @@ void DeviceExplorerDialog::setupUi(const SourceConfig &initialConfig)
 
     // Bottom buttons
     auto *btnRow = new QHBoxLayout();
-    auto *helpBtn = new QPushButton(L("Explorer.HelpBtn"), this);
+    auto *helpBtn = new QPushButton(ui::makeIcon(ui::IconKind::Help), L("Explorer.HelpBtn"), this);
     helpBtn->setToolTip(L("Explorer.HelpTip"));
     connect(helpBtn, &QPushButton::clicked, this, [this]() {
         QMessageBox::information(this, L("Explorer.Title"), L("Explorer.HelpText"));
     });
     btnRow->addWidget(helpBtn);
-    m_addHdxOutBtn = new QPushButton(L("Hdx.ProvisionBtn"), this);
+    m_addHdxOutBtn = new QPushButton(ui::makeIcon(ui::IconKind::Magic), L("Hdx.ProvisionBtn"), this);
     m_addHdxOutBtn->setToolTip(L("Hdx.ProvisionTip"));
     m_addHdxOutBtn->setEnabled(false);
     btnRow->addWidget(m_addHdxOutBtn);
     btnRow->addStretch();
-    m_acceptBtn = new QPushButton(QStringLiteral("OK"), this);
+    m_acceptBtn = new QPushButton(ui::makeIcon(ui::IconKind::Check), QStringLiteral("OK"), this);
     m_acceptBtn->setDefault(true);
     m_acceptBtn->setEnabled(false);
-    m_cancelBtn = new QPushButton(L("Hdx.Close"), this);
+    m_cancelBtn = new QPushButton(ui::makeIcon(ui::IconKind::Close), L("Hdx.Close"), this);
     btnRow->addWidget(m_acceptBtn);
     btnRow->addWidget(m_cancelBtn);
     rootLayout->addLayout(btnRow);

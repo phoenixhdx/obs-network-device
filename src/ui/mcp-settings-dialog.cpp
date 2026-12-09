@@ -3,6 +3,7 @@
 #include "core/obs-websocket-bridge.hpp"
 #include "mcp/mcp-service.hpp"
 #include "ui/refcam-text.hpp"
+#include "ui/ui-icons.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -63,7 +64,7 @@ McpSettingsDialog::McpSettingsDialog(QWidget *parent) : QDialog(parent)
 
     auto *copyRow = new QHBoxLayout();
     copyRow->addStretch();
-    m_copyBtn = new QPushButton(L("Mcp.Copy"), this);
+    m_copyBtn = new QPushButton(ui::makeIcon(ui::IconKind::Save), L("Mcp.Copy"), this);
     m_copyBtn->setToolTip(L("Mcp.CopyTip"));
     copyRow->addWidget(m_copyBtn);
     layout->addLayout(copyRow);
@@ -77,6 +78,14 @@ McpSettingsDialog::McpSettingsDialog(QWidget *parent) : QDialog(parent)
             [this](int) { updateSnippet(); });
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Close, this);
+    if (QPushButton *ap = buttons->button(QDialogButtonBox::Apply)) {
+        ap->setIcon(ui::makeIcon(ui::IconKind::Check));
+        ap->setToolTip(QStringLiteral("Aplica el puerto y estado del servidor MCP."));
+    }
+    if (QPushButton *cl = buttons->button(QDialogButtonBox::Close)) {
+        cl->setIcon(ui::makeIcon(ui::IconKind::Close));
+        cl->setToolTip(QStringLiteral("Cierra la configuración MCP."));
+    }
     layout->addWidget(buttons);
     connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, &McpSettingsDialog::onApply);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
