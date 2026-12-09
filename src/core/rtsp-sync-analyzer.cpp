@@ -303,12 +303,17 @@ private:
                     m_lastRtpRecvS = recvEpochS;
 
                     if (m_hasSr) {
-                        const int32_t deltaRtp = static_cast<int32_t>(rtpTs - m_lastSrRtpTs);
-                        const double frameNtpS =
-                            m_lastSrNtpS + (static_cast<double>(deltaRtp) / std::max(1, m_result.clockRate));
-                        const double latMs = (recvEpochS - frameNtpS) * 1000.0;
-                        if (std::isfinite(latMs) && std::abs(latMs) < 60000.0) {
-                            m_frameLatenciesMs.push_back(latMs);
+                        // Ignore initial 400 ms after PLAY so RTSP servers that burst a cached GOP
+                        // (like HDX EagleEye) do not artificially inflate latency.
+                        const qint64 elapsedPlayMs = QDateTime::currentMSecsSinceEpoch() - m_playStartMs;
+                        if (elapsedPlayMs >= 400) {
+                            const int32_t deltaRtp = static_cast<int32_t>(rtpTs - m_lastSrRtpTs);
+                            const double frameNtpS =
+                                m_lastSrNtpS + (static_cast<double>(deltaRtp) / std::max(1, m_result.clockRate));
+                            const double latMs = (recvEpochS - frameNtpS) * 1000.0;
+                            if (std::isfinite(latMs) && std::abs(latMs) < 60000.0) {
+                                m_frameLatenciesMs.push_back(latMs);
+                            }
                         }
                     }
                 }
@@ -476,12 +481,23 @@ void RtspSyncAnalyzer::finishIfDone()
 
 void RtspSyncAnalyzer::computeAutoSyncOffsets(QList<RtspSyncResult> &results)
 {
+    auto effectiveLatencyMs = [](const RtspSyncResult &r) -> double {
+        double lat = r.avgLatencyMs;
+        // Account for 1 sensor exposure/capture frame period on video streams
+        // (RTSP servers stamp RTCP SR after capture/encode, so a 15 fps camera is ~27ms
+        // behind a 25 fps camera even when their RTCP SR send times match).
+        if (r.hasVideo && r.fps >= 5.0 && r.fps <= 120.0) {
+            lat += (1000.0 / r.fps);
+        }
+        return lat;
+    };
+
     bool hasAny = false;
     double maxLatMs = std::numeric_limits<double>::lowest();
     for (const RtspSyncResult &r : results) {
         if (r.hasRtcpNtp) {
             hasAny = true;
-            maxLatMs = std::max(maxLatMs, r.avgLatencyMs);
+            maxLatMs = std::max(maxLatMs, effectiveLatencyMs(r));
         }
     }
     for (RtspSyncResult &r : results) {
@@ -489,7 +505,7 @@ void RtspSyncAnalyzer::computeAutoSyncOffsets(QList<RtspSyncResult> &results)
             r.recommendedDelayMs = 0;
             continue;
         }
-        const int deltaMs = static_cast<int>(std::lround(maxLatMs - r.avgLatencyMs));
+        const int deltaMs = static_cast<int>(std::lround(maxLatMs - effectiveLatencyMs(r)));
         r.recommendedDelayMs = std::clamp(deltaMs, 0, 500);
     }
 }
