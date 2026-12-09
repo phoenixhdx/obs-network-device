@@ -97,6 +97,23 @@ bool KandaoPanoramaHub::demanded() const
     return m_demand > 0;
 }
 
+void KandaoPanoramaHub::setStreamConfig(const QString &rtspLeft,
+                                        const QString &rtspRight,
+                                        const FisheyeCalibration &calibration)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_streamConfig.rtspLeft = rtspLeft;
+    m_streamConfig.rtspRight = rtspRight;
+    m_streamConfig.calibration = calibration;
+    ++m_streamConfig.revision;
+}
+
+KandaoStreamConfig KandaoPanoramaHub::streamConfig() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_streamConfig;
+}
+
 void KandaoPanoramaHub::publishSpeaker(double u, double angleDeg, bool speaking, double level)
 {
     emit speakerUpdated(u, angleDeg, speaking, level);

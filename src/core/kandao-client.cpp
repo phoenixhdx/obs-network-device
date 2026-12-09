@@ -1,4 +1,5 @@
 #include "core/kandao-client.hpp"
+#include "core/kandao-panorama-hub.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -148,6 +149,17 @@ void KandaoClient::setSettings(const KandaoSettings &settings)
 {
     m_settings = settings;
     m_stitcher.setCalibration(m_settings.calibration);
+    const QUrl base(m_settings.baseUrl.trimmed());
+    const QString host = base.host();
+    QString rtspLeft;
+    QString rtspRight;
+    if (!host.isEmpty()) {
+        const QString leftId = m_settings.camLeftId.trimmed().isEmpty() ? QStringLiteral("2") : m_settings.camLeftId.trimmed();
+        const QString rightId = m_settings.camRightId.trimmed().isEmpty() ? QStringLiteral("3") : m_settings.camRightId.trimmed();
+        rtspLeft = QStringLiteral("rtsp://%1:8554/cam%2").arg(host, leftId);
+        rtspRight = QStringLiteral("rtsp://%1:8554/cam%2").arg(host, rightId);
+    }
+    KandaoPanoramaHub::instance().setStreamConfig(rtspLeft, rtspRight, m_settings.calibration);
     if (m_liveRunning) {
         m_snapshotTimer.setInterval(1000 / std::max(1, m_settings.previewFps));
     }

@@ -1,7 +1,10 @@
 #pragma once
 
+#include "core/fisheye-stitcher.hpp"
+
 #include <QImage>
 #include <QObject>
+#include <QString>
 
 #include <cstdint>
 #include <functional>
@@ -9,6 +12,13 @@
 #include <mutex>
 
 namespace netdev {
+
+struct KandaoStreamConfig {
+    QString rtspLeft;
+    QString rtspRight;
+    FisheyeCalibration calibration;
+    uint64_t revision = 0;
+};
 
 /**
  * Comparte la panoramica 360 cosida de la Kandao entre la consola PTZ (que tiene el
@@ -45,6 +55,12 @@ public:
     void removeDemand();
     bool demanded() const;
 
+    // Live RTSP URLs and fisheye calibration for GPU-accelerated stitching in OBS.
+    void setStreamConfig(const QString &rtspLeft,
+                         const QString &rtspRight,
+                         const FisheyeCalibration &calibration);
+    KandaoStreamConfig streamConfig() const;
+
     // Voice direction (Kandao DOA). `u` is the horizontal position on the panorama (0..1),
     // mapped by the console's stitcher like the DOA it draws. Call on the UI thread.
     void publishSpeaker(double u, double angleDeg, bool speaking, double level);
@@ -68,6 +84,7 @@ private:
     int m_nextId = 1;
     int m_demand = 0;
     bool m_followSpeaker = false;
+    KandaoStreamConfig m_streamConfig;
 };
 
 } // namespace netdev
