@@ -148,7 +148,7 @@ void ZeroLatencyRtspReader::workerLoop(QString rtspUrl, int outWidth, int outHei
                 "-threads", "1",
                 "-i", urlUtf8.constData(),
                 "-an",
-                "-vsync", "0",
+                "-fps_mode", "passthrough",
                 "-f", "rawvideo",
                 "-pix_fmt", "rgba",
                 "-s", sizeUtf8.constData(),
