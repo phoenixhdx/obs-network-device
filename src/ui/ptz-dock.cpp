@@ -257,10 +257,7 @@ void PtzDockWidget::setupUi()
         dlg.exec();
     });
     connect(wfRefBtn, &QPushButton::clicked, this, []() { showNetworkDeviceReferenceDock(); });
-    connect(wfSyncBtn, &QPushButton::clicked, this, [this]() {
-        SyncAnalyzerDialog dlg(this);
-        dlg.exec();
-    });
+    connect(wfSyncBtn, &QPushButton::clicked, this, []() { showNetworkDeviceSyncDock(); });
     connect(wfMcpBtn, &QPushButton::clicked, this, [this]() {
         McpSettingsDialog dlg(this);
         dlg.exec();

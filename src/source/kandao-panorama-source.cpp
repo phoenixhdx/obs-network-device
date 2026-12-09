@@ -1,6 +1,7 @@
 #include "kandao-panorama-source.hpp"
 
 #include "core/kandao-panorama-hub.hpp"
+#include "core/sync-overlay-state.hpp"
 #include "core/zero-latency-rtsp-reader.hpp"
 
 #include <graphics/graphics.h>
@@ -243,6 +244,7 @@ struct KandaoPanoramaSource {
     gs_texture_t *fallbackTex = nullptr;
     uint32_t fallbackW = 0;
     uint32_t fallbackH = 0;
+    gs_texture_t *timecodeTex = nullptr;
 };
 
 obs_source_t *createPrivateRtspChild(obs_source_t *parent,
@@ -621,6 +623,10 @@ void kandaoPanoramaDestroy(void *data)
         gs_texture_destroy(ctx->fallbackTex);
         ctx->fallbackTex = nullptr;
     }
+    if (ctx->timecodeTex) {
+        gs_texture_destroy(ctx->timecodeTex);
+        ctx->timecodeTex = nullptr;
+    }
     obs_leave_graphics();
 
     delete ctx;
@@ -768,6 +774,7 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
         while (gs_effect_loop(fx, "Draw")) {
             gs_draw_sprite(texLeft, 0, outW, outH);
         }
+        netdev::drawSyncTimecodeOverlay(ctx->timecodeTex, outW, outH, QStringLiteral("Kandao 360°"), 0);
         return;
     }
 

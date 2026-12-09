@@ -51,6 +51,7 @@ namespace {
 
 constexpr const char *kPtzDockId = "obs_network_device_ptz_dock";
 constexpr const char *kRefDockId = "obs_network_device_reference_dock";
+constexpr const char *kSyncDockId = "obs_network_device_sync_dock";
 constexpr int kRefHotkeyCount = 9;
 constexpr int kStopFaceHotkey = kRefHotkeyCount; // extra slot: "stop face tracking"
 
@@ -58,6 +59,7 @@ bool g_frontendExited = false;
 QString g_storageDir;
 QPointer<netdev::PtzDockWidget> g_ptzDock;
 QPointer<netdev::ReferenceDockWidget> g_refDock;
+QPointer<netdev::SyncAnalyzerWidget> g_syncDock;
 obs_hotkey_id g_refHotkeys[kRefHotkeyCount + 1];
 
 // Hotkeys "Reference camera: select PTZ 1..9" (Settings > Hotkeys), saved with the
@@ -331,8 +333,10 @@ void onFrontendEvent(enum obs_frontend_event event, void *privateData)
         cleanupContextMenuFilter();
         obs_frontend_remove_dock(kPtzDockId);
         obs_frontend_remove_dock(kRefDockId);
+        obs_frontend_remove_dock(kSyncDockId);
         g_ptzDock.clear();
         g_refDock.clear();
+        g_syncDock.clear();
         break;
     }
     default:
@@ -399,6 +403,26 @@ void showNetworkDeviceReferenceDock()
     }
     QDockWidget *dock = nullptr;
     for (QWidget *w = g_refDock->parentWidget(); w; w = w->parentWidget()) {
+        if (auto *candidate = qobject_cast<QDockWidget *>(w)) {
+            dock = candidate;
+            break;
+        }
+    }
+    if (dock) {
+        dock->show();
+        dock->raise();
+        dock->activateWindow();
+    }
+}
+
+void showNetworkDeviceSyncDock()
+{
+    if (g_frontendExited || !g_syncDock) {
+        return;
+    }
+    g_syncDock->refreshSources();
+    QDockWidget *dock = nullptr;
+    for (QWidget *w = g_syncDock->parentWidget(); w; w = w->parentWidget()) {
         if (auto *candidate = qobject_cast<QDockWidget *>(w)) {
             dock = candidate;
             break;
@@ -497,6 +521,10 @@ bool obs_module_load(void)
     auto *refDock = new netdev::ReferenceDockWidget(referenceDir, storageDir, mainWin);
     g_refDock = refDock;
     obs_frontend_add_dock_by_id(kRefDockId, obs_module_text("RefCam.DockTitle"), refDock);
+
+    auto *syncDock = new netdev::SyncAnalyzerWidget(mainWin);
+    g_syncDock = syncDock;
+    obs_frontend_add_dock_by_id(kSyncDockId, "Sincronización A/V (NTP / Metrónomo)", syncDock);
     registerRefHotkeys();
     obs_frontend_add_save_callback(onFrontendSave, nullptr);
 
@@ -549,11 +577,10 @@ bool obs_module_load(void)
     }
 
     auto *syncToolsAction = static_cast<QAction *>(
-        obs_frontend_add_tools_menu_qaction("Sincronización A/V RTSP (NTP / RTCP)..."));
+        obs_frontend_add_tools_menu_qaction("Sincronización A/V RTSP (NTP / Metrónomo)"));
     if (syncToolsAction) {
         QObject::connect(syncToolsAction, &QAction::triggered, syncToolsAction, []() {
-            netdev::SyncAnalyzerDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));
-            dlg.exec();
+            showNetworkDeviceSyncDock();
         });
     }
 
@@ -587,11 +614,13 @@ void obs_module_unload(void)
         obs_frontend_remove_save_callback(onFrontendSave, nullptr);
         obs_frontend_remove_dock(kPtzDockId);
         obs_frontend_remove_dock(kRefDockId);
+        obs_frontend_remove_dock(kSyncDockId);
     }
     for (int i = 0; i <= kRefHotkeyCount; ++i) {
         obs_hotkey_unregister(g_refHotkeys[i]);
     }
     g_ptzDock.clear();
+    g_syncDock.clear();
     g_refDock.clear();
     obs_log(LOG_INFO, "plugin unloaded");
 }

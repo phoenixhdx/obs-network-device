@@ -3,6 +3,7 @@
 #include "core/device-registry.hpp"
 #include "core/http-snapshot-streamer.hpp"
 #include "core/stream-options.hpp"
+#include "core/sync-overlay-state.hpp"
 #include "onvif/onvif-auth.hpp"
 #include "onvif/onvif-client.hpp"
 #include "plugin-support.h"
@@ -238,6 +239,7 @@ struct NetworkDeviceSource {
     gs_effect_t *transformEffect = nullptr;
     bool transformEffectFailed = false;
     gs_texrender_t *transformTexrender = nullptr;
+    gs_texture_t *timecodeTex = nullptr;
 };
 
 QString safeSourceUuid(obs_source_t *source)
@@ -691,7 +693,7 @@ void networkDeviceDestroy(void *data)
     netdev::DeviceRegistry::instance().unregisterCamera(self->sourceUuid);
     detachAndReleaseChild(self);
 
-    if (self->snapshotTex || self->transformTexrender || self->transformEffect) {
+    if (self->snapshotTex || self->transformTexrender || self->transformEffect || self->timecodeTex) {
         obs_enter_graphics();
         if (self->snapshotTex) {
             gs_texture_destroy(self->snapshotTex);
@@ -706,6 +708,10 @@ void networkDeviceDestroy(void *data)
         if (self->transformEffect) {
             gs_effect_destroy(self->transformEffect);
             self->transformEffect = nullptr;
+        }
+        if (self->timecodeTex) {
+            gs_texture_destroy(self->timecodeTex);
+            self->timecodeTex = nullptr;
         }
         obs_leave_graphics();
     }
@@ -1391,6 +1397,13 @@ void networkDeviceVideoRender(void *data, gs_effect_t *effect)
 
     if (!tf.isActive()) {
         obs_source_video_render(child);
+        if (netdev::isSyncTimecodeOverlayEnabled()) {
+            const uint32_t w0 = obs_source_get_width(child);
+            const uint32_t h0 = obs_source_get_height(child);
+            const char *sn = obs_source_get_name(self->source);
+            netdev::drawSyncTimecodeOverlay(self->timecodeTex, w0, h0,
+                                            sn ? QString::fromUtf8(sn) : QStringLiteral("NetDev"), 0);
+        }
         obs_source_release(child);
         return;
     }
@@ -1412,6 +1425,13 @@ void networkDeviceVideoRender(void *data, gs_effect_t *effect)
                 gs_texrender_end(self->transformTexrender);
                 if (gs_texture_t *tex = gs_texrender_get_texture(self->transformTexrender)) {
                     renderTransformedTexture(self, tex, w, h, tf);
+                    if (netdev::isSyncTimecodeOverlayEnabled()) {
+                        const uint32_t outW = (tf.rotationDeg == 90 || tf.rotationDeg == 270) ? h : w;
+                        const uint32_t outH = (tf.rotationDeg == 90 || tf.rotationDeg == 270) ? w : h;
+                        const char *sn = obs_source_get_name(self->source);
+                        netdev::drawSyncTimecodeOverlay(self->timecodeTex, outW, outH,
+                                                        sn ? QString::fromUtf8(sn) : QStringLiteral("NetDev"), 0);
+                    }
                 }
             }
         }
