@@ -104,6 +104,8 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
   src/output/hdx-srt-sender.cpp
   src/ui/hdx-output-dialog.hpp
   src/ui/hdx-output-dialog.cpp
+  src/ui/sync-analyzer-dialog.hpp
+  src/ui/sync-analyzer-dialog.cpp
 )
 
 set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES

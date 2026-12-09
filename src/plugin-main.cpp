@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "output/hdx-srt-sender.hpp"
 #include "ui/hdx-output-dialog.hpp"
 #include "ui/mcp-settings-dialog.hpp"
+#include "ui/sync-analyzer-dialog.hpp"
 #include "ui/device-explorer-dialog.hpp"
 #include "ui/ptz-dock.hpp"
 #include "ui/reference-dock.hpp"
@@ -543,6 +544,15 @@ bool obs_module_load(void)
     if (hdxOutToolsAction) {
         QObject::connect(hdxOutToolsAction, &QAction::triggered, hdxOutToolsAction, []() {
             netdev::HdxOutputDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));
+            dlg.exec();
+        });
+    }
+
+    auto *syncToolsAction = static_cast<QAction *>(
+        obs_frontend_add_tools_menu_qaction("Sincronización A/V RTSP (NTP / RTCP)..."));
+    if (syncToolsAction) {
+        QObject::connect(syncToolsAction, &QAction::triggered, syncToolsAction, []() {
+            netdev::SyncAnalyzerDialog dlg(static_cast<QWidget *>(obs_frontend_get_main_window()));
             dlg.exec();
         });
     }

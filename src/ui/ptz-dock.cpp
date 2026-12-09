@@ -9,6 +9,7 @@
 #include "core/obs-websocket-bridge.hpp"
 #include "ui/hdx-output-dialog.hpp"
 #include "ui/mcp-settings-dialog.hpp"
+#include "ui/sync-analyzer-dialog.hpp"
 #include "ui/panorama-scan-dialog.hpp"
 #include "ui/panorama-view-widget.hpp"
 #include "ui/refcam-text.hpp"
@@ -184,6 +185,8 @@ void PtzDockWidget::setupUi()
     wfHdxBtn->setToolTip(L("Workflow.BarHdxTip"));
     auto *wfRefBtn = new QPushButton(L("Workflow.BarRefCam"), this);
     wfRefBtn->setToolTip(L("Workflow.BarRefCamTip"));
+    auto *wfSyncBtn = new QPushButton(QStringLiteral("⏱ Sync A/V"), this);
+    wfSyncBtn->setToolTip(QStringLiteral("Analizar timestamps RTCP/NTP, auto-sincronizar y ajustar delay manual por canal."));
     auto *wfMcpBtn = new QPushButton(L("Workflow.BarMcp"), this);
     wfMcpBtn->setToolTip(L("Workflow.BarMcpTip"));
     auto *wfHelpBtn = new QPushButton(L("Workflow.BarHelp"), this);
@@ -191,6 +194,7 @@ void PtzDockWidget::setupUi()
     wfRow->addWidget(wfExplorerBtn);
     wfRow->addWidget(wfHdxBtn);
     wfRow->addWidget(wfRefBtn);
+    wfRow->addWidget(wfSyncBtn);
     wfRow->addWidget(wfMcpBtn);
     wfRow->addStretch();
     wfRow->addWidget(wfHelpBtn);
@@ -202,6 +206,10 @@ void PtzDockWidget::setupUi()
         dlg.exec();
     });
     connect(wfRefBtn, &QPushButton::clicked, this, []() { showNetworkDeviceReferenceDock(); });
+    connect(wfSyncBtn, &QPushButton::clicked, this, [this]() {
+        SyncAnalyzerDialog dlg(this);
+        dlg.exec();
+    });
     connect(wfMcpBtn, &QPushButton::clicked, this, [this]() {
         McpSettingsDialog dlg(this);
         dlg.exec();

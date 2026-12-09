@@ -25,6 +25,8 @@ set(NETDEV_CORE_SOURCES
   ${NETDEV_ROOT}/src/core/hdx-client.cpp
   ${NETDEV_ROOT}/src/core/mdns-browser.hpp
   ${NETDEV_ROOT}/src/core/mdns-browser.cpp
+  ${NETDEV_ROOT}/src/core/rtsp-sync-analyzer.hpp
+  ${NETDEV_ROOT}/src/core/rtsp-sync-analyzer.cpp
   ${NETDEV_ROOT}/src/mcp/mcp-server.hpp
   ${NETDEV_ROOT}/src/mcp/mcp-server.cpp
   ${NETDEV_ROOT}/src/onvif/onvif-auth.hpp
