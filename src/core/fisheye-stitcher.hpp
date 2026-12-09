@@ -10,23 +10,23 @@
 namespace netdev {
 
 struct FisheyeCalibration {
-    // Centro y radio normalizados (0..1) del circulo fisheye en cada lente
+    // Centro y radio normalizados (0..1 respecto al lado mayor) del circulo fisheye en cada lente
     double cx1 = 0.5;
     double cy1 = 0.5;
-    double r1 = 0.48;
+    double r1 = 0.485;
     double roll1Deg = 0.0;
 
     double cx2 = 0.5;
     double cy2 = 0.5;
-    double r2 = 0.48;
+    double r2 = 0.485;
     double roll2Deg = 0.0;
 
     // Geometria de proyeccion y costura
-    double fovDeg = 190.0;       // Cobertura por lente (>180 para solapamiento)
+    double fovDeg = 205.0;       // Cobertura por lente (>180 para solapamiento)
     double yawOffsetDeg = 0.0;   // Desplazamiento horizontal global (0..360)
     double blendDeg = 12.0;      // Ancho de transicion suave en costuras
-    double cropTop = 0.25;       // Fraccion de techo recortada (0..0.45)
-    double cropBottom = 0.25;    // Fraccion de piso recortada (0..0.45)
+    double cropTop = 0.22;       // Fraccion de techo recortada (0..0.45)
+    double cropBottom = 0.22;    // Fraccion de piso recortada (0..0.45)
 
     // Resolucion de la franja panoramica de salida
     int outWidth = 2560;

@@ -147,10 +147,12 @@ void FisheyeStitcher::rebuildLut(const QSize &size1, const QSize &size2)
     const int w2 = size2.width();
     const int h2 = size2.height();
 
-    const double minDim1 = static_cast<double>(std::min(w1, h1));
-    const double minDim2 = static_cast<double>(std::min(w2, h2));
-    const double radiusPx1 = m_calib.r1 * minDim1;
-    const double radiusPx2 = m_calib.r2 * minDim2;
+    // En la Kandao Meeting Pro (1920x1080), el circulo fisheye ocupa el ancho completo (max(w, h)),
+    // no el alto (min(w, h)). Usar max(w, h) mapea correctamente los 180-205 grados de cada lente.
+    const double refDim1 = static_cast<double>(std::max(w1, h1));
+    const double refDim2 = static_cast<double>(std::max(w2, h2));
+    const double radiusPx1 = m_calib.r1 * refDim1;
+    const double radiusPx2 = m_calib.r2 * refDim2;
     const double centerX1 = m_calib.cx1 * w1;
     const double centerY1 = m_calib.cy1 * h1;
     const double centerX2 = m_calib.cx2 * w2;
