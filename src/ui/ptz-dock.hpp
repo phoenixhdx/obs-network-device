@@ -201,6 +201,8 @@ private:
     QDoubleSpinBox *m_kandaoCropBottomSpin = nullptr;
     QDoubleSpinBox *m_kandaoFovSpin = nullptr;
     QDoubleSpinBox *m_kandaoYawSpin = nullptr;
+    QDoubleSpinBox *m_kandaoRadiusSpin = nullptr;
+    QLabel *m_kandaoPreviewLabel = nullptr;
     QSpinBox *m_kandaoHoldSpin = nullptr;
     QSpinBox *m_kandaoCooldownSpin = nullptr;
     QListWidget *m_kandaoZonesList = nullptr;

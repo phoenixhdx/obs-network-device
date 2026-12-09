@@ -459,8 +459,43 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
     m_kandaoCamRightEdit = new QLineEdit(ks.camRightId, tab);
     m_kandaoCamRightEdit->setMaximumWidth(50);
     lensRow->addWidget(m_kandaoCamRightEdit);
+    lensRow->addWidget(new QLabel(QStringLiteral("Radio:"), tab));
+    m_kandaoRadiusSpin = new QDoubleSpinBox(tab);
+    m_kandaoRadiusSpin->setRange(0.25, 0.80);
+    m_kandaoRadiusSpin->setSingleStep(0.01);
+    m_kandaoRadiusSpin->setDecimals(3);
+    m_kandaoRadiusSpin->setValue(ks.calibration.r1);
+    m_kandaoRadiusSpin->setToolTip(QStringLiteral("Radio normalizado del circulo fisheye (0.485 para Kandao 1080p)"));
+    lensRow->addWidget(m_kandaoRadiusSpin);
+    auto *previewLiveBtn = new QPushButton(QStringLiteral("▶ Ver Stitch 360° en vivo"), tab);
+    previewLiveBtn->setToolTip(QStringLiteral("Aplica la configuracion y muestra el panorama 360° cosido de ambas lentes en vivo"));
+    connect(previewLiveBtn, &QPushButton::clicked, this, [this]() {
+        onApplyKandaoSettingsClicked();
+        if (m_kandaoLiveCheck && !m_kandaoLiveCheck->isChecked()) {
+            m_kandaoLiveCheck->setChecked(true);
+        } else {
+            m_kandao.startLive();
+        }
+    });
+    lensRow->addWidget(previewLiveBtn);
     lensRow->addStretch();
     layout->addLayout(lensRow);
+
+    m_kandaoPreviewLabel = new QLabel(QStringLiteral("Vista previa Stitch 360° (tocá 'Ver Stitch 360° en vivo' para calibrar ambas lentes)"), tab);
+    m_kandaoPreviewLabel->setAlignment(Qt::AlignCenter);
+    m_kandaoPreviewLabel->setMinimumHeight(140);
+    m_kandaoPreviewLabel->setMaximumHeight(200);
+    m_kandaoPreviewLabel->setStyleSheet(QStringLiteral("background:#0f172a;color:#94a3b8;border:1px solid #334155;border-radius:6px;"));
+    layout->addWidget(m_kandaoPreviewLabel);
+
+    connect(&m_kandao, &KandaoClient::livePanoramaReady, this, [this](const QImage &pano) {
+        if (!m_kandaoPreviewLabel || !m_kandaoPreviewLabel->isVisible() || pano.isNull()) return;
+        const QSize target = m_kandaoPreviewLabel->size();
+        if (target.width() > 20 && target.height() > 20) {
+            m_kandaoPreviewLabel->setPixmap(QPixmap::fromImage(
+                pano.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        }
+    });
 
     auto *calibRow = new QHBoxLayout();
     calibRow->addWidget(new QLabel(QStringLiteral("Recorte Sup:"), tab));
@@ -489,6 +524,13 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
     m_kandaoYawSpin->setValue(ks.calibration.yawOffsetDeg);
     calibRow->addWidget(m_kandaoYawSpin);
     layout->addLayout(calibRow);
+
+    auto liveApply = [this](double) { onApplyKandaoSettingsClicked(); };
+    connect(m_kandaoCropTopSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
+    connect(m_kandaoCropBottomSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
+    connect(m_kandaoFovSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
+    connect(m_kandaoYawSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
+    connect(m_kandaoRadiusSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, liveApply);
 
     auto *timingRow = new QHBoxLayout();
     timingRow->addWidget(new QLabel(QStringLiteral("Hold voz (ms):"), tab));
@@ -861,6 +903,10 @@ void PtzDockWidget::onApplyKandaoSettingsClicked()
     ks.calibration.cropBottom = m_kandaoCropBottomSpin->value();
     ks.calibration.fovDeg = m_kandaoFovSpin->value();
     ks.calibration.yawOffsetDeg = m_kandaoYawSpin->value();
+    if (m_kandaoRadiusSpin) {
+        ks.calibration.r1 = m_kandaoRadiusSpin->value();
+        ks.calibration.r2 = m_kandaoRadiusSpin->value();
+    }
     ks.holdMs = m_kandaoHoldSpin->value();
     ks.cooldownMs = m_kandaoCooldownSpin->value();
     ks.calibration.sanitize();

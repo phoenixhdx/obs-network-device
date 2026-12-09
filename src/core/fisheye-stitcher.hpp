@@ -25,8 +25,8 @@ struct FisheyeCalibration {
     double fovDeg = 205.0;       // Cobertura por lente (>180 para solapamiento)
     double yawOffsetDeg = 0.0;   // Desplazamiento horizontal global (0..360)
     double blendDeg = 12.0;      // Ancho de transicion suave en costuras
-    double cropTop = 0.22;       // Fraccion de techo recortada (0..0.45)
-    double cropBottom = 0.22;    // Fraccion de piso recortada (0..0.45)
+    double cropTop = 0.28;       // Fraccion de techo recortada (0..0.45)
+    double cropBottom = 0.28;    // Fraccion de piso recortada (0..0.45)
 
     // Resolucion de la franja panoramica de salida
     int outWidth = 2560;
