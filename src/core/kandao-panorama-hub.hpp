@@ -61,6 +61,9 @@ public:
                          const FisheyeCalibration &calibration);
     KandaoStreamConfig streamConfig() const;
 
+    void setRtspActive(bool active);
+    bool isRtspActive() const;
+
     // Voice direction (Kandao DOA). `u` is the horizontal position on the panorama (0..1),
     // mapped by the console's stitcher like the DOA it draws. Call on the UI thread.
     void publishSpeaker(double u, double angleDeg, bool speaking, double level);
@@ -84,6 +87,7 @@ private:
     int m_nextId = 1;
     int m_demand = 0;
     bool m_followSpeaker = false;
+    bool m_rtspActive = false;
     KandaoStreamConfig m_streamConfig;
 };
 

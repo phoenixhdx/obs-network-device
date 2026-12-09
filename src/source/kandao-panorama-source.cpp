@@ -127,9 +127,9 @@ technique Draw
 )";
 
 constexpr const char *kRtspFfmpegOptions =
-    "rtsp_transport=tcp timeout=5000000 allowed_media_types=video "
+    "rtsp_transport=udp buffer_size=524288 timeout=5000000 allowed_media_types=video "
     "fflags=nobuffer+discardcorrupt flags=low_delay max_delay=0 "
-    "reorder_queue_size=0 flush_packets=1 analyzeduration=50000 probesize=65536";
+    "reorder_queue_size=0 flush_packets=1 analyzeduration=0 probesize=32768";
 
 struct KandaoPanoramaSource {
     obs_source_t *source = nullptr;
@@ -169,7 +169,8 @@ obs_source_t *createPrivateRtspChild(obs_source_t *parent, const char *name, con
     obs_data_set_bool(data, "is_local_file", false);
     const QByteArray urlUtf8 = rtspUrl.trimmed().toUtf8();
     obs_data_set_string(data, "input", urlUtf8.constData());
-    obs_data_set_bool(data, "hw_decode", true);
+    // hw_decode=false avoids macOS VideoToolbox 2-4 frame reorder buffer (~150-260ms at 15fps).
+    obs_data_set_bool(data, "hw_decode", false);
     obs_data_set_int(data, "buffering_mb", 0);
     obs_data_set_int(data, "reconnect_delay_sec", 2);
     obs_data_set_bool(data, "restart_on_activate", false);
@@ -352,6 +353,7 @@ void kandaoPanoramaDestroy(void *data)
     if (ctx->showing.exchange(false)) {
         hub.removeDemand();
     }
+    hub.setRtspActive(false);
 
     obs_source_t *left = nullptr;
     obs_source_t *right = nullptr;
@@ -464,6 +466,7 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
     }
 
     if (texLeft && texRight && ctx->stitchEffect) {
+        netdev::KandaoPanoramaHub::instance().setRtspActive(true);
         gs_effect_t *fx = ctx->stitchEffect;
 
         const float fw1 = static_cast<float>(w1);
@@ -511,6 +514,7 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
         return;
     }
 
+    netdev::KandaoPanoramaHub::instance().setRtspActive(false);
     // Fallback: draw the latest HTTP snapshot stitched panorama while RTSP connects.
     ensureFallbackTexture(ctx);
     if (ctx->fallbackTex) {

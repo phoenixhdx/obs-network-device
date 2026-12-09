@@ -373,9 +373,15 @@ KandaoAudioEvent KandaoClient::evaluateAudioAngle(double angleDeg, bool speaking
 
 void KandaoClient::onSnapshotTimerTick()
 {
-    if (m_liveRunning) {
-        fetchDualSnapshots();
+    if (!m_liveRunning) {
+        return;
     }
+    // When OBS is already stitching live RTSP on GPU, skip redundant HTTP JPEG snapshot polling
+    // so the Kandao does not waste CPU/bandwidth decoding keyframes every second.
+    if (KandaoPanoramaHub::instance().isRtspActive()) {
+        return;
+    }
+    fetchDualSnapshots();
 }
 
 void KandaoClient::fetchDualSnapshots()

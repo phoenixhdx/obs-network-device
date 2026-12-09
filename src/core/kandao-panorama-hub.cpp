@@ -114,6 +114,18 @@ KandaoStreamConfig KandaoPanoramaHub::streamConfig() const
     return m_streamConfig;
 }
 
+void KandaoPanoramaHub::setRtspActive(bool active)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rtspActive = active;
+}
+
+bool KandaoPanoramaHub::isRtspActive() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rtspActive;
+}
+
 void KandaoPanoramaHub::publishSpeaker(double u, double angleDeg, bool speaking, double level)
 {
     emit speakerUpdated(u, angleDeg, speaking, level);
