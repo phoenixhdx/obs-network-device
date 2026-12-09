@@ -136,6 +136,15 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
             [](const QImage &pano) { KandaoPanoramaHub::instance().publish(pano); });
     connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::demandChanged,
             this, &PtzDockWidget::onKandaoSourceDemand);
+    connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::calibrationUpdatedFromSource,
+            this, [this](const FisheyeCalibration &, const FisheyeCalibration &newCal) {
+                KandaoSettings ks = m_kandao.settings();
+                if (ks.calibration != newCal) {
+                    ks.calibration = newCal;
+                    m_kandao.setSettings(ks);
+                    m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+                }
+            });
     connect(&m_kandao, &KandaoClient::audioAngleUpdated,
             this, &PtzDockWidget::onKandaoAudioUpdated);
     connect(&m_kandao, &KandaoClient::appEvent, this,

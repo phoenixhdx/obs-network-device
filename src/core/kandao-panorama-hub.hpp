@@ -14,6 +14,7 @@
 namespace netdev {
 
 struct KandaoStreamConfig {
+    QString baseUrl;
     QString rtspLeft;
     QString rtspRight;
     FisheyeCalibration calibration;
@@ -56,9 +57,11 @@ public:
     bool demanded() const;
 
     // Live RTSP URLs and fisheye calibration for GPU-accelerated stitching in OBS.
-    void setStreamConfig(const QString &rtspLeft,
+    void setStreamConfig(const QString &baseUrl,
+                         const QString &rtspLeft,
                          const QString &rtspRight,
                          const FisheyeCalibration &calibration);
+    void updateCalibrationFromSource(const FisheyeCalibration &calibration);
     KandaoStreamConfig streamConfig() const;
 
     void setRtspActive(bool active);
@@ -75,6 +78,8 @@ signals:
     void demandChanged(bool demanded);
     void speakerUpdated(double u, double angleDeg, bool speaking, double level);
     void followSpeakerChanged(bool active);
+    void calibrationUpdatedFromSource(const netdev::FisheyeCalibration &oldCalib,
+                                      const netdev::FisheyeCalibration &newCalib);
 
 private:
     KandaoPanoramaHub();

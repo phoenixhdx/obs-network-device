@@ -97,15 +97,52 @@ bool KandaoPanoramaHub::demanded() const
     return m_demand > 0;
 }
 
-void KandaoPanoramaHub::setStreamConfig(const QString &rtspLeft,
+void KandaoPanoramaHub::setStreamConfig(const QString &baseUrl,
+                                        const QString &rtspLeft,
                                         const QString &rtspRight,
                                         const FisheyeCalibration &calibration)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_streamConfig.rtspLeft = rtspLeft;
-    m_streamConfig.rtspRight = rtspRight;
-    m_streamConfig.calibration = calibration;
-    ++m_streamConfig.revision;
+    FisheyeCalibration oldCal;
+    bool orientChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        oldCal = m_streamConfig.calibration;
+        orientChanged = (oldCal.flip180 != calibration.flip180) ||
+                        (oldCal.mirrorH != calibration.mirrorH) ||
+                        (std::abs(oldCal.yawOffsetDeg - calibration.yawOffsetDeg) > 1e-4);
+        m_streamConfig.baseUrl = baseUrl;
+        m_streamConfig.rtspLeft = rtspLeft;
+        m_streamConfig.rtspRight = rtspRight;
+        m_streamConfig.calibration = calibration;
+        ++m_streamConfig.revision;
+    }
+    if (orientChanged) {
+        QMetaObject::invokeMethod(
+            this, [this, oldCal, calibration]() { emit calibrationUpdatedFromSource(oldCal, calibration); },
+            Qt::QueuedConnection);
+    }
+}
+
+void KandaoPanoramaHub::updateCalibrationFromSource(const FisheyeCalibration &calibration)
+{
+    FisheyeCalibration clean = calibration;
+    clean.sanitize();
+    FisheyeCalibration oldCal;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        oldCal = m_streamConfig.calibration;
+        if (oldCal != clean) {
+            m_streamConfig.calibration = clean;
+            ++m_streamConfig.revision;
+            changed = true;
+        }
+    }
+    if (changed) {
+        QMetaObject::invokeMethod(
+            this, [this, oldCal, clean]() { emit calibrationUpdatedFromSource(oldCal, clean); },
+            Qt::QueuedConnection);
+    }
 }
 
 KandaoStreamConfig KandaoPanoramaHub::streamConfig() const

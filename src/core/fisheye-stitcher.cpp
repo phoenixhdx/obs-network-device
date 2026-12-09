@@ -37,6 +37,7 @@ bool FisheyeCalibration::operator==(const FisheyeCalibration &o) const
            cx2 == o.cx2 && cy2 == o.cy2 && r2 == o.r2 && roll2Deg == o.roll2Deg &&
            fovDeg == o.fovDeg && yawOffsetDeg == o.yawOffsetDeg && blendDeg == o.blendDeg &&
            cropTop == o.cropTop && cropBottom == o.cropBottom &&
+           flip180 == o.flip180 && mirrorH == o.mirrorH &&
            outWidth == o.outWidth && outHeight == o.outHeight;
 }
 
@@ -77,6 +78,8 @@ QJsonObject FisheyeCalibration::toJson() const
     o.insert(QStringLiteral("blendDeg"), blendDeg);
     o.insert(QStringLiteral("cropTop"), cropTop);
     o.insert(QStringLiteral("cropBottom"), cropBottom);
+    o.insert(QStringLiteral("flip180"), flip180);
+    o.insert(QStringLiteral("mirrorH"), mirrorH);
     o.insert(QStringLiteral("outWidth"), outWidth);
     o.insert(QStringLiteral("outHeight"), outHeight);
     return o;
@@ -98,6 +101,8 @@ FisheyeCalibration FisheyeCalibration::fromJson(const QJsonObject &obj)
     c.blendDeg = obj.value(QStringLiteral("blendDeg")).toDouble(c.blendDeg);
     c.cropTop = obj.value(QStringLiteral("cropTop")).toDouble(c.cropTop);
     c.cropBottom = obj.value(QStringLiteral("cropBottom")).toDouble(c.cropBottom);
+    c.flip180 = obj.value(QStringLiteral("flip180")).toBool(c.flip180);
+    c.mirrorH = obj.value(QStringLiteral("mirrorH")).toBool(c.mirrorH);
     c.outWidth = obj.value(QStringLiteral("outWidth")).toInt(c.outWidth);
     c.outHeight = obj.value(QStringLiteral("outHeight")).toInt(c.outHeight);
     c.sanitize();
@@ -116,12 +121,17 @@ void FisheyeStitcher::setCalibration(const FisheyeCalibration &calib)
 
 double FisheyeStitcher::angleDegToNormX(double angleDeg) const
 {
-    return wrapDeg360(angleDeg - m_calib.yawOffsetDeg) / 360.0;
+    const double uRaw = wrapDeg360(angleDeg - m_calib.yawOffsetDeg) / 360.0;
+    const bool invertX = (m_calib.flip180 != m_calib.mirrorH);
+    return invertX ? (1.0 - uRaw) : uRaw;
 }
 
 double FisheyeStitcher::normXToAngleDeg(double normX) const
 {
-    return wrapDeg360(clampDouble(normX, 0.0, 1.0) * 360.0 + m_calib.yawOffsetDeg);
+    const double clamped = clampDouble(normX, 0.0, 1.0);
+    const bool invertX = (m_calib.flip180 != m_calib.mirrorH);
+    const double uRaw = invertX ? (1.0 - clamped) : clamped;
+    return wrapDeg360(uRaw * 360.0 + m_calib.yawOffsetDeg);
 }
 
 void FisheyeStitcher::ensureLut(const QSize &size1, const QSize &size2)
@@ -168,14 +178,19 @@ void FisheyeStitcher::rebuildLut(const QSize &size1, const QSize &size2)
     const double latTop = (0.5 - m_calib.cropTop) * kPi;
     const double latBottom = (-0.5 + m_calib.cropBottom) * kPi;
 
+    const bool invertX = (m_calib.flip180 != m_calib.mirrorH);
+    const bool invertY = m_calib.flip180;
+
     for (int oy = 0; oy < oh; ++oy) {
-        const double v = (oh > 1) ? (static_cast<double>(oy) / (oh - 1)) : 0.5;
+        const double vRaw = (oh > 1) ? (static_cast<double>(oy) / (oh - 1)) : 0.5;
+        const double v = invertY ? (1.0 - vRaw) : vRaw;
         const double lat = latTop + v * (latBottom - latTop);
         const double cosLat = std::cos(lat);
         const double sinLat = std::sin(lat);
 
         for (int ox = 0; ox < ow; ++ox) {
-            const double u = (ow > 1) ? (static_cast<double>(ox) / ow) : 0.0;
+            const double uRaw = (ow > 1) ? (static_cast<double>(ox) / ow) : 0.0;
+            const double u = invertX ? (1.0 - uRaw) : uRaw;
             // lon = 0 apunta al centro del Lente 1 (+Z), lon = +/-pi apunta al centro del Lente 2 (-Z)
             const double lon = (u * 2.0 * kPi) - kPi + yawOffRad;
             const double x = cosLat * std::sin(lon);

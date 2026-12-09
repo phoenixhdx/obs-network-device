@@ -23,10 +23,12 @@ struct FisheyeCalibration {
 
     // Geometria de proyeccion y costura
     double fovDeg = 205.0;       // Cobertura por lente (>180 para solapamiento)
-    double yawOffsetDeg = 0.0;   // Desplazamiento horizontal global (0..360)
+    double yawOffsetDeg = 0.0;   // Desplazamiento horizontal global (-180..180 / 0..360)
     double blendDeg = 12.0;      // Ancho de transicion suave en costuras
     double cropTop = 0.28;       // Fraccion de techo recortada (0..0.45)
     double cropBottom = 0.28;    // Fraccion de piso recortada (0..0.45)
+    bool flip180 = false;        // Rotar panoramica 180 grados (camara invertida)
+    bool mirrorH = false;        // Espejo horizontal (invertir izquierda/derecha)
 
     // Resolucion de la franja panoramica de salida (1920x540 entra completa en un lienzo 1080p)
     int outWidth = 1920;

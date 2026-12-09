@@ -159,7 +159,8 @@ void KandaoClient::setSettings(const KandaoSettings &settings)
         rtspLeft = QStringLiteral("rtsp://%1:8554/cam%2").arg(host, leftId);
         rtspRight = QStringLiteral("rtsp://%1:8554/cam%2").arg(host, rightId);
     }
-    KandaoPanoramaHub::instance().setStreamConfig(rtspLeft, rtspRight, m_settings.calibration);
+    KandaoPanoramaHub::instance().setStreamConfig(m_settings.baseUrl.trimmed(), rtspLeft, rtspRight,
+                                                  m_settings.calibration);
     if (m_liveRunning) {
         m_snapshotTimer.setInterval(1000 / std::max(1, m_settings.previewFps));
     }

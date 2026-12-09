@@ -131,6 +131,53 @@ void ReferenceDockWidget::setupFaceUi(QVBoxLayout *root)
         updateFollowSpeaker();
     });
     connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::speakerUpdated, this, &ReferenceDockWidget::onSpeaker);
+    connect(&KandaoPanoramaHub::instance(), &KandaoPanoramaHub::calibrationUpdatedFromSource, this,
+            [this](const FisheyeCalibration &oldCal, const FisheyeCalibration &newCal) {
+                const bool orientChanged = (oldCal.flip180 != newCal.flip180) ||
+                                           (oldCal.mirrorH != newCal.mirrorH) ||
+                                           (std::abs(oldCal.yawOffsetDeg - newCal.yawOffsetDeg) > 1e-4);
+                if (!orientChanged) {
+                    return;
+                }
+                auto wrap360 = [](double deg) {
+                    double r = std::fmod(deg, 360.0);
+                    if (r < 0.0) r += 360.0;
+                    return r;
+                };
+                const bool oldInvX = (oldCal.flip180 != oldCal.mirrorH);
+                const bool newInvX = (newCal.flip180 != newCal.mirrorH);
+
+                bool anyUpdated = false;
+                for (const ReferenceCameraConfig &ref : m_refs) {
+                    if (ref.sourceKind != QLatin1String("kandao_panorama_source")) {
+                        continue;
+                    }
+                    for (const ReferencePtzLink &link : ref.ptzs) {
+                        refcam::PairCalibration cal;
+                        if (!m_store.loadCalibration(ref.id, link.cameraKey, link.fallbackHostKey, cal)) {
+                            continue;
+                        }
+                        if (cal.points.empty()) {
+                            continue;
+                        }
+                        for (refcam::CalPoint &pt : cal.points) {
+                            const double uRawOld = oldInvX ? (1.0 - pt.u) : pt.u;
+                            const double angleDeg = wrap360(uRawOld * 360.0 + oldCal.yawOffsetDeg);
+                            const double vWorld = oldCal.flip180 ? (1.0 - pt.v) : pt.v;
+
+                            const double uRawNew = wrap360(angleDeg - newCal.yawOffsetDeg) / 360.0;
+                            pt.u = std::clamp(newInvX ? (1.0 - uRawNew) : uRawNew, 0.0, 1.0);
+                            pt.v = std::clamp(newCal.flip180 ? (1.0 - vWorld) : vWorld, 0.0, 1.0);
+                        }
+                        m_store.saveCalibration(cal);
+                        anyUpdated = true;
+                    }
+                }
+                if (anyUpdated) {
+                    const QString curId = (m_refIndex >= 0 && m_refIndex < m_refs.size()) ? m_refs[m_refIndex].id : QString();
+                    reloadReferences(curId);
+                }
+            });
 }
 
 void ReferenceDockWidget::loadFaceSettings()

@@ -9,8 +9,16 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
+#include <QEventLoop>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QString>
+#include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 #include <atomic>
@@ -27,7 +35,8 @@ constexpr int kDirectReaderWidth = 1280;
 constexpr int kDirectReaderHeight = 720;
 
 // OBS effect shader (translated automatically to Metal / D3D11 / GLSL by libobs).
-// Performs the exact equirectangular dual-fisheye stitch of FisheyeStitcher on GPU.
+// Performs the exact equirectangular dual-fisheye stitch of FisheyeStitcher on GPU,
+// including flip180, mirrorH, and horizontal yaw centering.
 constexpr const char *kStitchEffectSource = R"(
 uniform float4x4 ViewProj;
 uniform texture2d tex_left;
@@ -46,6 +55,8 @@ uniform float yaw_off;
 uniform float half_blend;
 uniform float lat_top;
 uniform float lat_bottom;
+uniform float invert_x;
+uniform float invert_y;
 
 sampler_state linearClamp {
     Filter   = Linear;
@@ -68,8 +79,8 @@ VertData VSDefault(VertData v_in)
 
 float4 PSStitch(VertData v_in) : TARGET
 {
-    float u = v_in.uv.x;
-    float v = v_in.uv.y;
+    float u = (invert_x > 0.5) ? (1.0 - v_in.uv.x) : v_in.uv.x;
+    float v = (invert_y > 0.5) ? (1.0 - v_in.uv.y) : v_in.uv.y;
 
     float lat = lat_top + v * (lat_bottom - lat_top);
     float cosLat = cos(lat);
@@ -131,10 +142,57 @@ technique Draw
 }
 )";
 
-constexpr const char *kRtspFfmpegOptions =
-    "rtsp_transport=udp buffer_size=524288 timeout=5000000 allowed_media_types=video "
-    "fflags=nobuffer+discardcorrupt flags=low_delay max_delay=0 "
-    "reorder_queue_size=0 flush_packets=1 analyzeduration=0 probesize=32768 fpsprobesize=0";
+double normalizeYawSigned(double deg)
+{
+    double r = std::fmod(deg, 360.0);
+    if (r > 180.0) r -= 360.0;
+    if (r < -180.0) r += 360.0;
+    return r;
+}
+
+void writeCalibToObsData(obs_data_t *s, const netdev::FisheyeCalibration &c)
+{
+    obs_data_set_bool(s, "flip_180", c.flip180);
+    obs_data_set_bool(s, "mirror_h", c.mirrorH);
+    obs_data_set_double(s, "yaw_offset", normalizeYawSigned(c.yawOffsetDeg));
+    obs_data_set_double(s, "fov_deg", c.fovDeg);
+    obs_data_set_double(s, "r1", c.r1);
+    obs_data_set_double(s, "r2", c.r2);
+    obs_data_set_double(s, "cx1", c.cx1);
+    obs_data_set_double(s, "cy1", c.cy1);
+    obs_data_set_double(s, "cx2", c.cx2);
+    obs_data_set_double(s, "cy2", c.cy2);
+    obs_data_set_double(s, "roll1_deg", c.roll1Deg);
+    obs_data_set_double(s, "roll2_deg", c.roll2Deg);
+    obs_data_set_double(s, "blend_deg", c.blendDeg);
+    obs_data_set_double(s, "crop_top", c.cropTop);
+    obs_data_set_double(s, "crop_bottom", c.cropBottom);
+}
+
+netdev::FisheyeCalibration readCalibFromObsData(obs_data_t *s, const netdev::FisheyeCalibration &base)
+{
+    netdev::FisheyeCalibration c = base;
+    if (!s) {
+        return c;
+    }
+    c.flip180 = obs_data_get_bool(s, "flip_180");
+    c.mirrorH = obs_data_get_bool(s, "mirror_h");
+    c.yawOffsetDeg = obs_data_get_double(s, "yaw_offset");
+    c.fovDeg = obs_data_get_double(s, "fov_deg");
+    c.r1 = obs_data_get_double(s, "r1");
+    c.r2 = obs_data_get_double(s, "r2");
+    c.cx1 = obs_data_get_double(s, "cx1");
+    c.cy1 = obs_data_get_double(s, "cy1");
+    c.cx2 = obs_data_get_double(s, "cx2");
+    c.cy2 = obs_data_get_double(s, "cy2");
+    c.roll1Deg = obs_data_get_double(s, "roll1_deg");
+    c.roll2Deg = obs_data_get_double(s, "roll2_deg");
+    c.blendDeg = obs_data_get_double(s, "blend_deg");
+    c.cropTop = obs_data_get_double(s, "crop_top");
+    c.cropBottom = obs_data_get_double(s, "crop_bottom");
+    c.sanitize();
+    return c;
+}
 
 struct DirectFrameSlot {
     std::mutex mutex;
@@ -154,8 +212,9 @@ struct KandaoPanoramaSource {
     int subscription = 0;
     std::atomic<bool> showing{false};
     bool useDirectZeroQueue = false;
+    QString rtspTransport = QStringLiteral("tcp");
 
-    // Zero-queue ffmpeg -threads 1 readers (preferred: eliminates OBS ffmpeg_source 400-500ms queue)
+    // Zero-queue ffmpeg -threads 1 readers (TCP by default, with live stall/FPS logging)
     netdev::ZeroLatencyRtspReader readerLeft;
     netdev::ZeroLatencyRtspReader readerRight;
     DirectFrameSlot directLeft;
@@ -167,6 +226,7 @@ struct KandaoPanoramaSource {
     obs_source_t *childRight = nullptr;
     QString activeRtspLeft;
     QString activeRtspRight;
+    QString activeTransport = QStringLiteral("tcp");
     netdev::FisheyeCalibration activeCalib;
     uint64_t appliedRevision = 0;
 
@@ -185,11 +245,20 @@ struct KandaoPanoramaSource {
     uint32_t fallbackH = 0;
 };
 
-obs_source_t *createPrivateRtspChild(obs_source_t *parent, const char *name, const QString &rtspUrl)
+obs_source_t *createPrivateRtspChild(obs_source_t *parent,
+                                     const char *name,
+                                     const QString &rtspUrl,
+                                     const QString &transport)
 {
     if (rtspUrl.trimmed().isEmpty()) {
         return nullptr;
     }
+    const QString ffOpts = QStringLiteral(
+                               "rtsp_transport=%1 timeout=5000000 allowed_media_types=video "
+                               "fflags=nobuffer+discardcorrupt flags=low_delay max_delay=0 "
+                               "reorder_queue_size=0 flush_packets=1 analyzeduration=0 probesize=32768 fpsprobesize=0")
+                               .arg(transport);
+
     obs_data_t *data = obs_data_create();
     obs_data_set_bool(data, "is_local_file", false);
     const QByteArray urlUtf8 = rtspUrl.trimmed().toUtf8();
@@ -200,7 +269,7 @@ obs_source_t *createPrivateRtspChild(obs_source_t *parent, const char *name, con
     obs_data_set_bool(data, "restart_on_activate", false);
     obs_data_set_bool(data, "close_when_inactive", false);
     obs_data_set_bool(data, "clear_on_media_end", false);
-    obs_data_set_string(data, "ffmpeg_options", kRtspFfmpegOptions);
+    obs_data_set_string(data, "ffmpeg_options", ffOpts.toUtf8().constData());
 
     obs_source_t *child = obs_source_create_private("ffmpeg_source", name, data);
     obs_data_release(data);
@@ -255,7 +324,8 @@ void uploadDirectSlot(DirectFrameSlot &slot)
 void syncStreamConfig(KandaoPanoramaSource *ctx)
 {
     const netdev::KandaoStreamConfig cfg = netdev::KandaoPanoramaHub::instance().streamConfig();
-    if (cfg.revision == ctx->appliedRevision &&
+    const bool transportChanged = (ctx->rtspTransport != ctx->activeTransport);
+    if (!transportChanged && cfg.revision == ctx->appliedRevision &&
         ((ctx->useDirectZeroQueue && (ctx->readerLeft.isRunning() || cfg.rtspLeft.isEmpty())) ||
          (!ctx->useDirectZeroQueue && (ctx->childLeft != nullptr || cfg.rtspLeft.isEmpty())))) {
         return;
@@ -265,22 +335,25 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
     bool needRight = false;
     QString newLeftUrl;
     QString newRightUrl;
+    QString proto;
 
     {
         std::lock_guard<std::mutex> lock(ctx->childMutex);
         ctx->activeCalib = cfg.calibration;
         ctx->appliedRevision = cfg.revision;
+        proto = ctx->rtspTransport;
 
-        if (cfg.rtspLeft != ctx->activeRtspLeft) {
+        if (cfg.rtspLeft != ctx->activeRtspLeft || transportChanged) {
             ctx->activeRtspLeft = cfg.rtspLeft;
             needLeft = true;
             newLeftUrl = cfg.rtspLeft;
         }
-        if (cfg.rtspRight != ctx->activeRtspRight) {
+        if (cfg.rtspRight != ctx->activeRtspRight || transportChanged) {
             ctx->activeRtspRight = cfg.rtspRight;
             needRight = true;
             newRightUrl = cfg.rtspRight;
         }
+        ctx->activeTransport = proto;
     }
 
     if (ctx->useDirectZeroQueue) {
@@ -288,8 +361,9 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
             if (newLeftUrl.isEmpty()) {
                 ctx->readerLeft.stop();
             } else {
-                blog(LOG_INFO, "[obs-network-device] Starting zero-queue RTSP reader (left): %s",
-                     newLeftUrl.toUtf8().constData());
+                ctx->readerLeft.setLogCallback([](const QString &msg) {
+                    blog(LOG_INFO, "[obs-network-device] [Kandao360-L] %s", msg.toUtf8().constData());
+                });
                 ctx->readerLeft.start(
                     newLeftUrl, kDirectReaderWidth, kDirectReaderHeight,
                     [ctx](const uint8_t *rgba, uint32_t w, uint32_t h) {
@@ -301,15 +375,17 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
                         ctx->directLeft.height = h;
                         ctx->directLeft.dirty = true;
                         ctx->directLeft.hasFrame = true;
-                    });
+                    },
+                    proto);
             }
         }
         if (needRight) {
             if (newRightUrl.isEmpty()) {
                 ctx->readerRight.stop();
             } else {
-                blog(LOG_INFO, "[obs-network-device] Starting zero-queue RTSP reader (right): %s",
-                     newRightUrl.toUtf8().constData());
+                ctx->readerRight.setLogCallback([](const QString &msg) {
+                    blog(LOG_INFO, "[obs-network-device] [Kandao360-R] %s", msg.toUtf8().constData());
+                });
                 ctx->readerRight.start(
                     newRightUrl, kDirectReaderWidth, kDirectReaderHeight,
                     [ctx](const uint8_t *rgba, uint32_t w, uint32_t h) {
@@ -321,7 +397,8 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
                         ctx->directRight.height = h;
                         ctx->directRight.dirty = true;
                         ctx->directRight.hasFrame = true;
-                    });
+                    },
+                    proto);
             }
         }
         return;
@@ -331,7 +408,7 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
     obs_source_t *oldLeft = nullptr;
     obs_source_t *oldRight = nullptr;
     if (needLeft) {
-        obs_source_t *fresh = createPrivateRtspChild(ctx->source, "kandao_pano_rtsp_left", newLeftUrl);
+        obs_source_t *fresh = createPrivateRtspChild(ctx->source, "kandao_pano_rtsp_left", newLeftUrl, proto);
         {
             std::lock_guard<std::mutex> lock(ctx->childMutex);
             oldLeft = ctx->childLeft;
@@ -341,7 +418,7 @@ void syncStreamConfig(KandaoPanoramaSource *ctx)
     }
 
     if (needRight) {
-        obs_source_t *fresh = createPrivateRtspChild(ctx->source, "kandao_pano_rtsp_right", newRightUrl);
+        obs_source_t *fresh = createPrivateRtspChild(ctx->source, "kandao_pano_rtsp_right", newRightUrl, proto);
         {
             std::lock_guard<std::mutex> lock(ctx->childMutex);
             oldRight = ctx->childRight;
@@ -418,7 +495,47 @@ const char *kandaoPanoramaGetName(void *)
     return obs_module_text("KandaoPano.SourceName");
 }
 
-void *kandaoPanoramaCreate(obs_data_t *, obs_source_t *source)
+void kandaoPanoramaDefaults(obs_data_t *settings)
+{
+    const netdev::KandaoStreamConfig cfg = netdev::KandaoPanoramaHub::instance().streamConfig();
+    obs_data_set_default_string(settings, "rtsp_transport", "tcp");
+    obs_data_set_default_bool(settings, "flip_180", cfg.calibration.flip180);
+    obs_data_set_default_bool(settings, "mirror_h", cfg.calibration.mirrorH);
+    obs_data_set_default_double(settings, "yaw_offset", normalizeYawSigned(cfg.calibration.yawOffsetDeg));
+    obs_data_set_default_double(settings, "fov_deg", cfg.calibration.fovDeg);
+    obs_data_set_default_double(settings, "r1", cfg.calibration.r1);
+    obs_data_set_default_double(settings, "r2", cfg.calibration.r2);
+    obs_data_set_default_double(settings, "cx1", cfg.calibration.cx1);
+    obs_data_set_default_double(settings, "cy1", cfg.calibration.cy1);
+    obs_data_set_default_double(settings, "cx2", cfg.calibration.cx2);
+    obs_data_set_default_double(settings, "cy2", cfg.calibration.cy2);
+    obs_data_set_default_double(settings, "roll1_deg", cfg.calibration.roll1Deg);
+    obs_data_set_default_double(settings, "roll2_deg", cfg.calibration.roll2Deg);
+    obs_data_set_default_double(settings, "blend_deg", cfg.calibration.blendDeg);
+    obs_data_set_default_double(settings, "crop_top", cfg.calibration.cropTop);
+    obs_data_set_default_double(settings, "crop_bottom", cfg.calibration.cropBottom);
+}
+
+void kandaoPanoramaUpdate(void *data, obs_data_t *settings)
+{
+    auto *ctx = static_cast<KandaoPanoramaSource *>(data);
+    if (!ctx || !settings) {
+        return;
+    }
+    const QString proto = QString::fromUtf8(obs_data_get_string(settings, "rtsp_transport")).trimmed().toLower();
+    ctx->rtspTransport = (proto == QLatin1String("udp")) ? QStringLiteral("udp") : QStringLiteral("tcp");
+
+    const netdev::KandaoStreamConfig cur = netdev::KandaoPanoramaHub::instance().streamConfig();
+    const netdev::FisheyeCalibration updated = readCalibFromObsData(settings, cur.calibration);
+    {
+        std::lock_guard<std::mutex> lock(ctx->childMutex);
+        ctx->activeCalib = updated;
+    }
+    netdev::KandaoPanoramaHub::instance().updateCalibrationFromSource(updated);
+    syncStreamConfig(ctx);
+}
+
+void *kandaoPanoramaCreate(obs_data_t *settings, obs_source_t *source)
 {
     auto *ctx = new KandaoPanoramaSource();
     ctx->source = source;
@@ -444,7 +561,13 @@ void *kandaoPanoramaCreate(obs_data_t *, obs_source_t *source)
         ctx->fallbackDirty = true;
     }
 
-    syncStreamConfig(ctx);
+    // If this source has never had custom calibration saved yet, seed OBS data from hub.
+    if (settings && !obs_data_has_user_value(settings, "fov_deg")) {
+        const netdev::KandaoStreamConfig cfg = netdev::KandaoPanoramaHub::instance().streamConfig();
+        writeCalibToObsData(settings, cfg.calibration);
+    }
+
+    kandaoPanoramaUpdate(ctx, settings);
     return ctx;
 }
 
@@ -621,6 +744,8 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
         const float halfBlend = static_cast<float>(std::max(0.001, (cal.blendDeg * 0.5) * kDegToRad));
         const float latTop = static_cast<float>((0.5 - cal.cropTop) * kPi);
         const float latBottom = static_cast<float>((-0.5 + cal.cropBottom) * kPi);
+        const float invertX = (cal.flip180 != cal.mirrorH) ? 1.0f : 0.0f;
+        const float invertY = cal.flip180 ? 1.0f : 0.0f;
 
         gs_effect_set_texture(gs_effect_get_param_by_name(fx, "tex_left"), texLeft);
         gs_effect_set_texture(gs_effect_get_param_by_name(fx, "tex_right"), texRight);
@@ -637,6 +762,8 @@ void kandaoPanoramaVideoRender(void *data, gs_effect_t *)
         gs_effect_set_float(gs_effect_get_param_by_name(fx, "half_blend"), halfBlend);
         gs_effect_set_float(gs_effect_get_param_by_name(fx, "lat_top"), latTop);
         gs_effect_set_float(gs_effect_get_param_by_name(fx, "lat_bottom"), latBottom);
+        gs_effect_set_float(gs_effect_get_param_by_name(fx, "invert_x"), invertX);
+        gs_effect_set_float(gs_effect_get_param_by_name(fx, "invert_y"), invertY);
 
         while (gs_effect_loop(fx, "Draw")) {
             gs_draw_sprite(texLeft, 0, outW, outH);
@@ -677,12 +804,124 @@ void kandaoPanoramaEnumActiveSources(void *data, obs_source_enum_proc_t enumCall
     }
 }
 
+bool onImportFactoryCalibClicked(obs_properties_t *, obs_property_t *, void *data)
+{
+    auto *ctx = static_cast<KandaoPanoramaSource *>(data);
+    if (!ctx || !ctx->source) {
+        return false;
+    }
+
+    const netdev::KandaoStreamConfig cfg = netdev::KandaoPanoramaHub::instance().streamConfig();
+    QString base = cfg.baseUrl.trimmed();
+    if (base.isEmpty() && !cfg.rtspLeft.isEmpty()) {
+        const QUrl u(cfg.rtspLeft);
+        if (!u.host().isEmpty()) {
+            base = QStringLiteral("http://%1:8088").arg(u.host());
+        }
+    }
+    if (base.isEmpty()) {
+        blog(LOG_WARNING, "[obs-network-device] Cannot import factory calibration: Kandao IP/baseUrl not configured");
+        return false;
+    }
+    if (base.endsWith(QLatin1Char('/'))) {
+        base.chop(1);
+    }
+
+    QNetworkAccessManager nam;
+    QNetworkRequest req{QUrl(base + QStringLiteral("/api/kandao/calibration"))};
+    req.setTransferTimeout(3000);
+    QEventLoop loop;
+    QNetworkReply *reply = nam.get(req);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(3500, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    if (!reply->isFinished() || reply->error() != QNetworkReply::NoError) {
+        blog(LOG_WARNING, "[obs-network-device] Factory calibration HTTP error: %s",
+             reply->errorString().toUtf8().constData());
+        reply->abort();
+        reply->deleteLater();
+        return false;
+    }
+
+    const QByteArray body = reply->readAll();
+    reply->deleteLater();
+
+    const QJsonDocument doc = QJsonDocument::fromJson(body);
+    const QJsonObject root = doc.object();
+    const QJsonObject rec = root.value(QStringLiteral("recommended")).toObject();
+    if (!root.value(QStringLiteral("ok")).toBool(false) || rec.isEmpty()) {
+        blog(LOG_WARNING, "[obs-network-device] Factory calibration JSON missing 'recommended'");
+        return false;
+    }
+
+    obs_data_t *settings = obs_source_get_settings(ctx->source);
+    if (!settings) {
+        return false;
+    }
+
+    netdev::FisheyeCalibration cal = readCalibFromObsData(settings, cfg.calibration);
+    cal.cx1 = rec.value(QStringLiteral("cx1")).toDouble(cal.cx1);
+    cal.cy1 = rec.value(QStringLiteral("cy1")).toDouble(cal.cy1);
+    cal.r1 = rec.value(QStringLiteral("r1")).toDouble(cal.r1);
+    cal.roll1Deg = rec.value(QStringLiteral("roll1Deg")).toDouble(cal.roll1Deg);
+    cal.cx2 = rec.value(QStringLiteral("cx2")).toDouble(cal.cx2);
+    cal.cy2 = rec.value(QStringLiteral("cy2")).toDouble(cal.cy2);
+    cal.r2 = rec.value(QStringLiteral("r2")).toDouble(cal.r2);
+    cal.roll2Deg = rec.value(QStringLiteral("roll2Deg")).toDouble(cal.roll2Deg);
+    cal.fovDeg = rec.value(QStringLiteral("fovDeg")).toDouble(cal.fovDeg);
+    cal.sanitize();
+
+    writeCalibToObsData(settings, cal);
+    obs_source_update(ctx->source, settings);
+    obs_data_release(settings);
+
+    blog(LOG_INFO, "[obs-network-device] Imported Kandao factory calibration from %s",
+         base.toUtf8().constData());
+    return true; // refresh OBS properties UI sliders immediately
+}
+
 obs_properties_t *kandaoPanoramaProperties(void *)
 {
     obs_properties_t *props = obs_properties_create();
-    obs_property_t *info =
-        obs_properties_add_text(props, "info", obs_module_text("KandaoPano.Info"), OBS_TEXT_INFO);
+
+    obs_property_t *info = obs_properties_add_text(
+        props, "info",
+        "Stitch 360° acelerado en GPU por RTSP (cola cero). Rotar 180°, espejar o desplazar horizontalmente "
+        "actualiza automáticamente los puntos de referencia y la dirección de voz (DOA).",
+        OBS_TEXT_INFO);
     obs_property_text_set_info_word_wrap(info, true);
+
+    obs_properties_add_button(props, "import_factory_calib",
+                              "⬇ Importar calibración de fábrica (Kandao API)",
+                              onImportFactoryCalibClicked);
+
+    // Orientacion y encuadre
+    obs_properties_add_bool(props, "flip_180", "Rotar 180° (cámara invertida)");
+    obs_properties_add_bool(props, "mirror_h", "Espejo horizontal (Mirror)");
+    obs_properties_add_float_slider(props, "yaw_offset", "Desplazamiento horizontal / Centrar vista (°)",
+                                    -180.0, 180.0, 0.5);
+
+    // Calibracion manual fina
+    obs_properties_add_float_slider(props, "fov_deg", "FOV por lente (°)", 170.0, 230.0, 0.5);
+    obs_properties_add_float_slider(props, "r1", "Radio Lente 1 (r1)", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "r2", "Radio Lente 2 (r2)", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "cx1", "Centro X Lente 1", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "cy1", "Centro Y Lente 1", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "cx2", "Centro X Lente 2", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "cy2", "Centro Y Lente 2", 0.35, 0.65, 0.002);
+    obs_properties_add_float_slider(props, "roll1_deg", "Roll Lente 1 (°)", -180.0, 180.0, 0.25);
+    obs_properties_add_float_slider(props, "roll2_deg", "Roll Lente 2 (°)", -180.0, 180.0, 0.25);
+    obs_properties_add_float_slider(props, "blend_deg", "Suavizado de costura / Blend (°)", 0.0, 40.0, 0.5);
+    obs_properties_add_float_slider(props, "crop_top", "Recorte superior (techo)", 0.0, 0.45, 0.01);
+    obs_properties_add_float_slider(props, "crop_bottom", "Recorte inferior (piso)", 0.0, 0.45, 0.01);
+
+    // Transporte RTSP
+    obs_property_t *proto = obs_properties_add_list(props, "rtsp_transport", "Transporte RTSP",
+                                                    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(proto, "TCP (recomendado, sin pérdida de paquetes)", "tcp");
+    obs_property_list_add_string(proto, "UDP (solo LAN sin pérdida)", "udp");
+
     return props;
 }
 
@@ -695,8 +934,10 @@ void registerKandaoPanoramaSource()
     info.type = OBS_SOURCE_TYPE_INPUT;
     info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_DO_NOT_DUPLICATE;
     info.get_name = kandaoPanoramaGetName;
+    info.get_defaults = kandaoPanoramaDefaults;
     info.create = kandaoPanoramaCreate;
     info.destroy = kandaoPanoramaDestroy;
+    info.update = kandaoPanoramaUpdate;
     info.show = kandaoPanoramaShow;
     info.hide = kandaoPanoramaHide;
     info.get_width = kandaoPanoramaGetWidth;
