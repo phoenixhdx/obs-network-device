@@ -171,11 +171,16 @@ private:
     int m_movingPollCount = 0;
     QElapsedTimer m_moveThrottleTimer;
     QTimer m_wheelStopTimer;
+    QTimer m_digitalPtzTimer;
     QTimer m_statusRefreshTimer1;
     QTimer m_statusRefreshTimer2;
+    double m_dptzPanVel = 0.0;
+    double m_dptzTiltVel = 0.0;
+    double m_dptzZoomVel = 0.0;
 
     QComboBox *m_cameraCombo = nullptr;
     QCheckBox *m_followSceneCheck = nullptr;
+    QCheckBox *m_digitalPtzCheck = nullptr;
     QPushButton *m_homeBtn = nullptr;
     QPushButton *m_refreshPosBtn = nullptr;
     QLabel *m_coordsLabel = nullptr;

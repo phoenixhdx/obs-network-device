@@ -93,6 +93,46 @@ PtzDockWidget::PtzDockWidget(const QString &storageBaseDir, QWidget *parent)
     m_wheelStopTimer.setInterval(240);
     connect(&m_wheelStopTimer, &QTimer::timeout, this, &PtzDockWidget::sendStop);
 
+    m_digitalPtzTimer.setInterval(33);
+    connect(&m_digitalPtzTimer, &QTimer::timeout, this, [this]() {
+        PtzCameraEntry cam;
+        if (!currentCamera(cam) ||
+            (std::abs(m_dptzPanVel) < 1e-4 && std::abs(m_dptzTiltVel) < 1e-4 && std::abs(m_dptzZoomVel) < 1e-4)) {
+            m_digitalPtzTimer.stop();
+            return;
+        }
+        obs_source_t *src = obs_get_source_by_uuid(cam.sourceUuid.toUtf8().constData());
+        if (!src) {
+            m_digitalPtzTimer.stop();
+            return;
+        }
+        if (obs_data_t *st = obs_source_get_settings(src)) {
+            double zoom = std::clamp(obs_data_get_double(st, "dptz_zoom"), 1.0, 6.0);
+            double pan = std::clamp(obs_data_get_double(st, "dptz_pan"), -1.0, 1.0);
+            double tilt = std::clamp(obs_data_get_double(st, "dptz_tilt"), -1.0, 1.0);
+
+            constexpr double dt = 0.033;
+            zoom = std::clamp(zoom + m_dptzZoomVel * 1.8 * dt, 1.0, 6.0);
+            pan = std::clamp(pan + m_dptzPanVel * 1.1 * dt, -1.0, 1.0);
+            tilt = std::clamp(tilt + m_dptzTiltVel * 1.1 * dt, -1.0, 1.0);
+
+            obs_data_set_bool(st, "dptz_enable", true);
+            obs_data_set_double(st, "dptz_zoom", zoom);
+            obs_data_set_double(st, "dptz_pan", pan);
+            obs_data_set_double(st, "dptz_tilt", tilt);
+            obs_source_update(src, st);
+            obs_data_release(st);
+
+            if (m_coordsLabel) {
+                m_coordsLabel->setText(QStringLiteral("ePTZ P:%1 T:%2 Z:%3x")
+                                           .arg(pan, 0, 'f', 2)
+                                           .arg(tilt, 0, 'f', 2)
+                                           .arg(zoom, 0, 'f', 2));
+            }
+        }
+        obs_source_release(src);
+    });
+
     m_statusRefreshTimer1.setSingleShot(true);
     m_statusRefreshTimer1.setInterval(650);
     connect(&m_statusRefreshTimer1, &QTimer::timeout, this, &PtzDockWidget::queryCurrentStatus);
@@ -232,6 +272,9 @@ void PtzDockWidget::setupUi()
     m_cameraCombo = new QComboBox(this);
     m_followSceneCheck = new QCheckBox(QStringLiteral("Seguir escena"), this);
     m_followSceneCheck->setChecked(true);
+    m_digitalPtzCheck = new QCheckBox(QStringLiteral("PTZ Digital"), this);
+    m_digitalPtzCheck->setToolTip(QStringLiteral(
+        "Usar el joystick, flechas, zoom y Home para controlar el PTZ Digital (ePTZ en GPU) de la fuente."));
     m_homeBtn = new QPushButton(QStringLiteral("⌂"), this);
     m_homeBtn->setToolTip(QStringLiteral("Ir a posicion Home"));
     m_homeBtn->setMaximumWidth(32);
@@ -243,6 +286,7 @@ void PtzDockWidget::setupUi()
 
     camRow->addWidget(m_cameraCombo, 1);
     camRow->addWidget(m_followSceneCheck);
+    camRow->addWidget(m_digitalPtzCheck);
     camRow->addWidget(m_homeBtn);
     camRow->addWidget(m_refreshPosBtn);
     camRow->addWidget(m_settingsBtn);
@@ -1312,6 +1356,27 @@ void PtzDockWidget::onHomeClicked()
     if (!currentCamera(cam)) {
         return;
     }
+    const bool useDigital = (cam.ptzServiceUrl == QLatin1String("digital://eptz")) ||
+                            (m_digitalPtzCheck && m_digitalPtzCheck->isChecked());
+    if (useDigital) {
+        m_digitalPtzTimer.stop();
+        m_dptzPanVel = m_dptzTiltVel = m_dptzZoomVel = 0.0;
+        if (obs_source_t *src = obs_get_source_by_uuid(cam.sourceUuid.toUtf8().constData())) {
+            if (obs_data_t *st = obs_source_get_settings(src)) {
+                obs_data_set_double(st, "dptz_zoom", 1.0);
+                obs_data_set_double(st, "dptz_pan", 0.0);
+                obs_data_set_double(st, "dptz_tilt", 0.0);
+                obs_source_update(src, st);
+                obs_data_release(st);
+            }
+            obs_source_release(src);
+        }
+        m_statusLabel->setText(QStringLiteral("PTZ Digital centrado (1.00x)."));
+        if (m_coordsLabel) {
+            m_coordsLabel->setText(QStringLiteral("ePTZ P:0.00 T:0.00 Z:1.00x"));
+        }
+        return;
+    }
     m_statusLabel->setText(QStringLiteral("Moviendo a Home..."));
     QPointer<PtzDockWidget> self(this);
     m_client.gotoHome(cam.ptzServiceUrl, cam.profileToken, cam.username, cam.password,
@@ -1792,6 +1857,18 @@ void PtzDockWidget::sendMove(double panDir, double tiltDir, double zoomDir)
     const double panSign = (m_invertPanCheck && m_invertPanCheck->isChecked()) ? -1.0 : 1.0;
     const double tiltSign = (m_invertTiltCheck && m_invertTiltCheck->isChecked()) ? -1.0 : 1.0;
 
+    const bool useDigital = (cam.ptzServiceUrl == QLatin1String("digital://eptz")) ||
+                            (m_digitalPtzCheck && m_digitalPtzCheck->isChecked());
+    if (useDigital) {
+        m_dptzPanVel = panDir * speed * panSign;
+        m_dptzTiltVel = tiltDir * speed * tiltSign;
+        m_dptzZoomVel = zoomDir * speed;
+        if (!m_digitalPtzTimer.isActive()) {
+            m_digitalPtzTimer.start();
+        }
+        return;
+    }
+
     QPointer<PtzDockWidget> self(this);
     m_client.continuousMove(
         cam.ptzServiceUrl, cam.profileToken, cam.username, cam.password, cam.clockOffsetSecs,
@@ -1808,8 +1885,16 @@ void PtzDockWidget::sendMove(double panDir, double tiltDir, double zoomDir)
 
 void PtzDockWidget::sendStop()
 {
+    m_dptzPanVel = m_dptzTiltVel = m_dptzZoomVel = 0.0;
+    m_digitalPtzTimer.stop();
+
     PtzCameraEntry cam;
     if (!currentCamera(cam)) {
+        return;
+    }
+    const bool useDigital = (cam.ptzServiceUrl == QLatin1String("digital://eptz")) ||
+                            (m_digitalPtzCheck && m_digitalPtzCheck->isChecked());
+    if (useDigital) {
         return;
     }
     m_client.stopPtz(cam.ptzServiceUrl, cam.profileToken, cam.username, cam.password,

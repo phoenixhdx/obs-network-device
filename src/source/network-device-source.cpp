@@ -78,6 +78,126 @@ constexpr const char *kPropExtraFfmpegOpts = "extra_ffmpeg_options";
 constexpr const char *kPropHasPtz = "has_ptz";
 constexpr const char *kPropClockOffset = "clock_offset_secs";
 
+// GPU image transform, Defish, and Digital PTZ (ePTZ) properties
+constexpr const char *kPropVideoRotation = "video_rotation";
+constexpr const char *kPropVideoFlipV = "video_flip_v";
+constexpr const char *kPropVideoMirrorH = "video_mirror_h";
+constexpr const char *kPropDefishEnable = "defish_enable";
+constexpr const char *kPropDefishStrength = "defish_strength";
+constexpr const char *kPropDefishZoom = "defish_zoom";
+constexpr const char *kPropDptzEnable = "dptz_enable";
+constexpr const char *kPropDptzZoom = "dptz_zoom";
+constexpr const char *kPropDptzPan = "dptz_pan";
+constexpr const char *kPropDptzTilt = "dptz_tilt";
+constexpr const char *kPropDptzReset = "dptz_reset";
+
+constexpr const char *kNetDevTransformEffect = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float rot_steps;
+uniform float flip_v;
+uniform float mirror_h;
+uniform float defish_enable;
+uniform float defish_strength;
+uniform float defish_zoom;
+uniform float src_aspect;
+uniform float dptz_zoom;
+uniform float dptz_pan;
+uniform float dptz_tilt;
+
+sampler_state linearClamp {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv  = v_in.uv;
+    return v_out;
+}
+
+float4 PSTransform(VertData v_in) : TARGET
+{
+    float2 uv = v_in.uv;
+
+    // 1. Digital PTZ (zoom + pan + tilt in output frame)
+    float z = max(1.0, dptz_zoom);
+    float maxTravel = 0.5 * (1.0 - (1.0 / z));
+    float2 center = float2(0.5 + dptz_pan * maxTravel, 0.5 - dptz_tilt * maxTravel);
+    uv = center + (uv - float2(0.5, 0.5)) / z;
+
+    // 2. Mirror horizontal & Flip vertical
+    if (mirror_h > 0.5) {
+        uv.x = 1.0 - uv.x;
+    }
+    if (flip_v > 0.5) {
+        uv.y = 1.0 - uv.y;
+    }
+
+    // 3. Rotate 0 / 90 / 180 / 270 deg CW
+    if (rot_steps > 0.5 && rot_steps < 1.5) {
+        uv = float2(uv.y, 1.0 - uv.x);
+    } else if (rot_steps >= 1.5 && rot_steps < 2.5) {
+        uv = float2(1.0 - uv.x, 1.0 - uv.y);
+    } else if (rot_steps >= 2.5) {
+        uv = float2(1.0 - uv.y, uv.x);
+    }
+
+    // 4. Radial Defish (equidistant fisheye unwarp)
+    if (defish_enable > 0.5 && defish_strength > 0.001) {
+        float asp = max(0.1, src_aspect);
+        float dz = max(0.2, defish_zoom);
+        float2 p = (uv - float2(0.5, 0.5)) * float2(asp, 1.0) * (2.0 / dz);
+        float r = length(p);
+        float k = defish_strength;
+        float scale = (r > 0.0001) ? (atan(r * k) / (r * k)) : 1.0;
+        float2 ps = p * scale;
+        uv = float2(ps.x / asp, ps.y) * 0.5 + float2(0.5, 0.5);
+    }
+
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    return image.Sample(linearClamp, uv);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSTransform(v_in);
+    }
+}
+)";
+
+struct VideoTransformState {
+    int rotationDeg = 0;      // 0, 90, 180, 270
+    bool flipV = false;
+    bool mirrorH = false;
+    bool defishEnable = false;
+    double defishStrength = 0.55;
+    double defishZoom = 1.0;
+    bool dptzEnable = false;
+    double dptzZoom = 1.0;
+    double dptzPan = 0.0;
+    double dptzTilt = 0.0;
+
+    bool isActive() const
+    {
+        return rotationDeg != 0 || flipV || mirrorH || defishEnable ||
+               (dptzEnable && (dptzZoom > 1.001 || std::abs(dptzPan) > 0.001 || std::abs(dptzTilt) > 0.001));
+    }
+};
+
 struct NetworkDeviceSource {
     obs_source_t *source = nullptr;
     obs_source_t *mediaSource = nullptr;
@@ -112,6 +232,12 @@ struct NetworkDeviceSource {
     uint32_t snapshotTexW = 0;
     uint32_t snapshotTexH = 0;
     uint64_t uploadedSnapshotSeq = 0;
+
+    // GPU transform / defish / digital PTZ state
+    VideoTransformState transform;
+    gs_effect_t *transformEffect = nullptr;
+    bool transformEffectFailed = false;
+    gs_texrender_t *transformTexrender = nullptr;
 };
 
 QString safeSourceUuid(obs_source_t *source)
@@ -439,8 +565,16 @@ void pushSettingsToChild(NetworkDeviceSource *self,
 
 void syncPtzRegistry(NetworkDeviceSource *self)
 {
-    if (self->config.hasPtz && !self->config.ptzServiceUrl.isEmpty() &&
-        !self->config.profileToken.isEmpty()) {
+    bool hasHwPtz = false;
+    bool hasDigitalPtz = false;
+    {
+        std::lock_guard<std::mutex> lock(self->mutex);
+        hasHwPtz = self->config.hasPtz && !self->config.ptzServiceUrl.isEmpty() &&
+                   !self->config.profileToken.isEmpty();
+        hasDigitalPtz = self->transform.dptzEnable;
+    }
+
+    if (hasHwPtz || hasDigitalPtz) {
         netdev::PtzCameraEntry entry;
         entry.sourceUuid = self->sourceUuid;
         const char *obsName = obs_source_get_name(self->source);
@@ -450,9 +584,9 @@ void syncPtzRegistry(NetworkDeviceSource *self)
         entry.model = self->config.model;
         entry.serialNumber = self->config.serialNumber;
         entry.deviceServiceUrl = self->config.deviceServiceUrl;
-        entry.ptzServiceUrl = self->config.ptzServiceUrl;
+        entry.ptzServiceUrl = hasHwPtz ? self->config.ptzServiceUrl : QStringLiteral("digital://eptz");
         entry.snapshotUri = self->config.snapshotUri;
-        entry.profileToken = self->config.profileToken;
+        entry.profileToken = hasHwPtz ? self->config.profileToken : QStringLiteral("digital_ptz");
         entry.username = self->config.username;
         entry.password = self->config.password;
         entry.clockOffsetSecs = self->config.clockOffsetSecs;
@@ -485,6 +619,16 @@ void networkDeviceDefaults(obs_data_t *settings)
     obs_data_set_default_int(settings, kPropSnapshotFps, 15);
     obs_data_set_default_bool(settings, kPropHasPtz, false);
     obs_data_set_default_int(settings, kPropClockOffset, 0);
+    obs_data_set_default_int(settings, kPropVideoRotation, 0);
+    obs_data_set_default_bool(settings, kPropVideoFlipV, false);
+    obs_data_set_default_bool(settings, kPropVideoMirrorH, false);
+    obs_data_set_default_bool(settings, kPropDefishEnable, false);
+    obs_data_set_default_double(settings, kPropDefishStrength, 0.55);
+    obs_data_set_default_double(settings, kPropDefishZoom, 1.0);
+    obs_data_set_default_bool(settings, kPropDptzEnable, false);
+    obs_data_set_default_double(settings, kPropDptzZoom, 1.0);
+    obs_data_set_default_double(settings, kPropDptzPan, 0.0);
+    obs_data_set_default_double(settings, kPropDptzTilt, 0.0);
 }
 
 void networkDeviceUpdate(void *data, obs_data_t *settings)
@@ -495,9 +639,24 @@ void networkDeviceUpdate(void *data, obs_data_t *settings)
     }
 
     const netdev::SourceConfig cfg = readSourceConfigFromData(settings);
+    VideoTransformState tf;
+    if (settings) {
+        const int rawRot = static_cast<int>(obs_data_get_int(settings, kPropVideoRotation));
+        tf.rotationDeg = (rawRot == 90 || rawRot == 180 || rawRot == 270) ? rawRot : 0;
+        tf.flipV = obs_data_get_bool(settings, kPropVideoFlipV);
+        tf.mirrorH = obs_data_get_bool(settings, kPropVideoMirrorH);
+        tf.defishEnable = obs_data_get_bool(settings, kPropDefishEnable);
+        tf.defishStrength = std::clamp(obs_data_get_double(settings, kPropDefishStrength), 0.0, 1.8);
+        tf.defishZoom = std::clamp(obs_data_get_double(settings, kPropDefishZoom), 0.5, 2.0);
+        tf.dptzEnable = obs_data_get_bool(settings, kPropDptzEnable);
+        tf.dptzZoom = std::clamp(obs_data_get_double(settings, kPropDptzZoom), 1.0, 6.0);
+        tf.dptzPan = std::clamp(obs_data_get_double(settings, kPropDptzPan), -1.0, 1.0);
+        tf.dptzTilt = std::clamp(obs_data_get_double(settings, kPropDptzTilt), -1.0, 1.0);
+    }
     {
         std::lock_guard<std::mutex> lock(self->mutex);
         self->config = cfg;
+        self->transform = tf;
     }
 
     pushSettingsToChild(self, cfg);
@@ -532,13 +691,23 @@ void networkDeviceDestroy(void *data)
     netdev::DeviceRegistry::instance().unregisterCamera(self->sourceUuid);
     detachAndReleaseChild(self);
 
-    if (self->snapshotTex) {
+    if (self->snapshotTex || self->transformTexrender || self->transformEffect) {
         obs_enter_graphics();
-        gs_texture_destroy(self->snapshotTex);
+        if (self->snapshotTex) {
+            gs_texture_destroy(self->snapshotTex);
+            self->snapshotTex = nullptr;
+            self->snapshotTexW = 0;
+            self->snapshotTexH = 0;
+        }
+        if (self->transformTexrender) {
+            gs_texrender_destroy(self->transformTexrender);
+            self->transformTexrender = nullptr;
+        }
+        if (self->transformEffect) {
+            gs_effect_destroy(self->transformEffect);
+            self->transformEffect = nullptr;
+        }
         obs_leave_graphics();
-        self->snapshotTex = nullptr;
-        self->snapshotTexW = 0;
-        self->snapshotTexH = 0;
     }
 
     {
@@ -940,6 +1109,43 @@ obs_properties_t *networkDeviceProperties(void *data)
     obs_properties_add_text(props, kPropPtzServiceUrl,
                             obs_module_text("NetworkDevice.PtzServiceUrl"), OBS_TEXT_DEFAULT);
 
+    // Transformacion de imagen, Defish y PTZ Digital (ePTZ) en GPU
+    obs_property_t *rotProp = obs_properties_add_list(
+        props, kPropVideoRotation, "Rotación de imagen",
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(rotProp, "0° (Normal)", 0);
+    obs_property_list_add_int(rotProp, "90° (Horario)", 90);
+    obs_property_list_add_int(rotProp, "180° (Invertida)", 180);
+    obs_property_list_add_int(rotProp, "270° (Antihorario)", 270);
+
+    obs_properties_add_bool(props, kPropVideoFlipV, "Invertir verticalmente (Flip V)");
+    obs_properties_add_bool(props, kPropVideoMirrorH, "Espejo horizontal (Mirror)");
+
+    obs_properties_add_bool(props, kPropDefishEnable, "Activar Defish (corrección ojo de pez)");
+    obs_properties_add_float_slider(props, kPropDefishStrength, "Defish: fuerza de corrección", 0.0, 1.8, 0.02);
+    obs_properties_add_float_slider(props, kPropDefishZoom, "Defish: zoom / recorte bordes", 0.5, 2.0, 0.02);
+
+    obs_properties_add_bool(props, kPropDptzEnable, "Habilitar PTZ Digital (ePTZ en GPU + Dock PTZ)");
+    obs_properties_add_float_slider(props, kPropDptzZoom, "PTZ Digital: Zoom", 1.0, 6.0, 0.05);
+    obs_properties_add_float_slider(props, kPropDptzPan, "PTZ Digital: Pan (izq / der)", -1.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, kPropDptzTilt, "PTZ Digital: Tilt (abajo / arriba)", -1.0, 1.0, 0.01);
+    obs_properties_add_button2(
+        props, kPropDptzReset, "Centrar PTZ Digital (Reset 1×)",
+        [](obs_properties_t *, obs_property_t *, void *d) -> bool {
+            auto *s = static_cast<NetworkDeviceSource *>(d);
+            if (!s || !s->source) return false;
+            if (obs_data_t *st = obs_source_get_settings(s->source)) {
+                obs_data_set_double(st, kPropDptzZoom, 1.0);
+                obs_data_set_double(st, kPropDptzPan, 0.0);
+                obs_data_set_double(st, kPropDptzTilt, 0.0);
+                obs_source_update(s->source, st);
+                obs_data_release(st);
+                return true;
+            }
+            return false;
+        },
+        data);
+
     obs_properties_add_button2(props, kPropReconnect,
                               obs_module_text("NetworkDevice.ReconnectButton"),
                               onReconnectClicked, data);
@@ -978,14 +1184,32 @@ obs_source_t *acquireChild(NetworkDeviceSource *self)
 
 uint32_t networkDeviceGetWidth(void *data)
 {
-    const auto *self = static_cast<const NetworkDeviceSource *>(data);
-    return self ? self->cachedWidth.load(std::memory_order_relaxed) : 0;
+    auto *self = static_cast<NetworkDeviceSource *>(data);
+    if (!self) {
+        return 0;
+    }
+    int rot = 0;
+    {
+        std::lock_guard<std::mutex> lock(self->mutex);
+        rot = self->transform.rotationDeg;
+    }
+    return (rot == 90 || rot == 270) ? self->cachedHeight.load(std::memory_order_relaxed)
+                                     : self->cachedWidth.load(std::memory_order_relaxed);
 }
 
 uint32_t networkDeviceGetHeight(void *data)
 {
-    const auto *self = static_cast<const NetworkDeviceSource *>(data);
-    return self ? self->cachedHeight.load(std::memory_order_relaxed) : 0;
+    auto *self = static_cast<NetworkDeviceSource *>(data);
+    if (!self) {
+        return 0;
+    }
+    int rot = 0;
+    {
+        std::lock_guard<std::mutex> lock(self->mutex);
+        rot = self->transform.rotationDeg;
+    }
+    return (rot == 90 || rot == 270) ? self->cachedWidth.load(std::memory_order_relaxed)
+                                     : self->cachedHeight.load(std::memory_order_relaxed);
 }
 
 void networkDeviceVideoTick(void *data, float seconds)
@@ -1057,6 +1281,55 @@ void drawSnapshotFrame(NetworkDeviceSource *self)
     }
 }
 
+void renderTransformedTexture(NetworkDeviceSource *self,
+                              gs_texture_t *srcTex,
+                              uint32_t srcW,
+                              uint32_t srcH,
+                              const VideoTransformState &tf)
+{
+    if (!self || !srcTex || srcW == 0 || srcH == 0) {
+        return;
+    }
+    if (!self->transformEffect && !self->transformEffectFailed) {
+        char *err = nullptr;
+        self->transformEffect =
+            gs_effect_create(kNetDevTransformEffect, "netdev_transform_defish_dptz.effect", &err);
+        if (!self->transformEffect) {
+            self->transformEffectFailed = true;
+            obs_log(LOG_ERROR, "Failed to compile netdev transform shader: %s", err ? err : "unknown");
+        }
+        bfree(err);
+    }
+    if (!self->transformEffect) {
+        return;
+    }
+
+    const uint32_t outW = (tf.rotationDeg == 90 || tf.rotationDeg == 270) ? srcH : srcW;
+    const uint32_t outH = (tf.rotationDeg == 90 || tf.rotationDeg == 270) ? srcW : srcH;
+    const float rotSteps = static_cast<float>((tf.rotationDeg / 90) & 3);
+    const float srcAspect = static_cast<float>(srcW) / static_cast<float>(std::max(1u, srcH));
+
+    gs_effect_t *fx = self->transformEffect;
+    gs_effect_set_texture(gs_effect_get_param_by_name(fx, "image"), srcTex);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "rot_steps"), rotSteps);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "flip_v"), tf.flipV ? 1.0f : 0.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "mirror_h"), tf.mirrorH ? 1.0f : 0.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "defish_enable"), tf.defishEnable ? 1.0f : 0.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "defish_strength"), static_cast<float>(tf.defishStrength));
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "defish_zoom"), static_cast<float>(tf.defishZoom));
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "src_aspect"), srcAspect);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "dptz_zoom"),
+                        tf.dptzEnable ? static_cast<float>(tf.dptzZoom) : 1.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "dptz_pan"),
+                        tf.dptzEnable ? static_cast<float>(tf.dptzPan) : 0.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "dptz_tilt"),
+                        tf.dptzEnable ? static_cast<float>(tf.dptzTilt) : 0.0f);
+
+    while (gs_effect_loop(fx, "Draw")) {
+        gs_draw_sprite(srcTex, 0, outW, outH);
+    }
+}
+
 void networkDeviceVideoRender(void *data, gs_effect_t *effect)
 {
     UNUSED_PARAMETER(effect);
@@ -1065,8 +1338,40 @@ void networkDeviceVideoRender(void *data, gs_effect_t *effect)
         return;
     }
 
+    VideoTransformState tf;
+    {
+        std::lock_guard<std::mutex> lock(self->mutex);
+        tf = self->transform;
+    }
+
     if (self->snapshotMode.load(std::memory_order_acquire)) {
-        drawSnapshotFrame(self);
+        if (!tf.isActive()) {
+            drawSnapshotFrame(self);
+            return;
+        }
+        // Upload snapshot if newer, then render through GPU transform shader
+        netdev::SnapshotFrame frame;
+        if (self->snapshotStreamer.takeLatestFrameIfNewer(self->uploadedSnapshotSeq, frame) &&
+            frame.width > 0 && frame.height > 0 && !frame.rgbaPixels.isEmpty()) {
+            const uint8_t *dataPtr = reinterpret_cast<const uint8_t *>(frame.rgbaPixels.constData());
+            if (!self->snapshotTex || self->snapshotTexW != frame.width || self->snapshotTexH != frame.height) {
+                if (self->snapshotTex) {
+                    gs_texture_destroy(self->snapshotTex);
+                    self->snapshotTex = nullptr;
+                }
+                self->snapshotTex = gs_texture_create(frame.width, frame.height, GS_RGBA, 1, &dataPtr, GS_DYNAMIC);
+                self->snapshotTexW = frame.width;
+                self->snapshotTexH = frame.height;
+            } else {
+                gs_texture_set_image(self->snapshotTex, dataPtr, frame.width * 4u, false);
+            }
+            self->uploadedSnapshotSeq = frame.seq;
+            self->cachedWidth.store(frame.width, std::memory_order_relaxed);
+            self->cachedHeight.store(frame.height, std::memory_order_relaxed);
+        }
+        if (self->snapshotTex) {
+            renderTransformedTexture(self, self->snapshotTex, self->snapshotTexW, self->snapshotTexH, tf);
+        }
         return;
     }
 
@@ -1083,7 +1388,34 @@ void networkDeviceVideoRender(void *data, gs_effect_t *effect)
         return;
     }
     refreshCachedDimensions(self, child);
-    obs_source_video_render(child);
+
+    if (!tf.isActive()) {
+        obs_source_video_render(child);
+        obs_source_release(child);
+        return;
+    }
+
+    const uint32_t w = obs_source_get_width(child);
+    const uint32_t h = obs_source_get_height(child);
+    if (w > 0 && h > 0) {
+        if (!self->transformTexrender) {
+            self->transformTexrender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        }
+        if (self->transformTexrender) {
+            gs_texrender_reset(self->transformTexrender);
+            if (gs_texrender_begin(self->transformTexrender, w, h)) {
+                vec4 clearColor;
+                vec4_zero(&clearColor);
+                gs_clear(GS_CLEAR_COLOR, &clearColor, 0.0f, 0);
+                gs_ortho(0.0f, static_cast<float>(w), 0.0f, static_cast<float>(h), -100.0f, 100.0f);
+                obs_source_video_render(child);
+                gs_texrender_end(self->transformTexrender);
+                if (gs_texture_t *tex = gs_texrender_get_texture(self->transformTexrender)) {
+                    renderTransformedTexture(self, tex, w, h, tf);
+                }
+            }
+        }
+    }
     obs_source_release(child);
 }
 
