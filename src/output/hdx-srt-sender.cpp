@@ -534,7 +534,9 @@ QJsonObject HdxOutputManager::provisionInObs(const QString &deviceId)
         obs_data_set_string(s, "rtsp_transport", "tcp");
         obs_data_set_string(s, "latency_mode", "ultra");
         obs_data_set_bool(s, "low_latency", true);
-        obs_data_set_bool(s, "enable_audio", true);
+        // Keep audio disabled on EagleEye video source so ffmpeg_source uses allowed_media_types=video
+        // (~55ms latency instead of ~150ms A/V sync buffer); HDX audio is provisioned as its own source.
+        obs_data_set_bool(s, "enable_audio", false);
         obs_data_set_bool(s, "has_ptz", true);
         obs_data_set_bool(s, "auto_reconnect", true);
         if (createOrUpdateObsSourceInCurrentScene("network_device_source", camName, s)) {
