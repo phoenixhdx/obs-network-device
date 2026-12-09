@@ -3,6 +3,7 @@
 #include <QMenu>
 
 #include "core/device-registry.hpp"
+#include "core/kandao-app-api.hpp"
 #include "core/kandao-panorama-hub.hpp"
 #include "core/obs-frame-capture.hpp"
 #include "core/obs-websocket-bridge.hpp"
@@ -478,6 +479,59 @@ QWidget *PtzDockWidget::createKandaoSetupTab(QWidget *parent)
         }
     });
     lensRow->addWidget(previewLiveBtn);
+    auto *importCalibBtn = new QPushButton(QStringLiteral("Importar calibración de fábrica"), tab);
+    importCalibBtn->setToolTip(QStringLiteral("Lee /api/kandao/calibration de la Kandao (refined.txt de fábrica) y aplica cx/cy/radio/roll/FOV"));
+    connect(importCalibBtn, &QPushButton::clicked, this, [this]() {
+        const QString base = m_kandaoUrlEdit ? m_kandaoUrlEdit->text().trimmed() : m_kandao.settings().baseUrl;
+        if (base.isEmpty()) return;
+        const KandaoHttpResult res = KandaoAppApi::get(base, QStringLiteral("/api/kandao/calibration"), 5000);
+        if (!res.ok || !res.json.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = !res.error.isEmpty() ? res.error : res.json.value(QStringLiteral("error")).toString();
+            if (m_kandaoFindLabel) {
+                m_kandaoFindLabel->setText(QStringLiteral("No se pudo importar calibración: %1").arg(err));
+                m_kandaoFindLabel->setVisible(true);
+            }
+            return;
+        }
+        const QJsonObject rec = res.json.value(QStringLiteral("recommended")).toObject();
+        KandaoSettings ksCur = m_kandao.settings();
+        ksCur.calibration.cx1 = rec.value(QStringLiteral("cx1")).toDouble(ksCur.calibration.cx1);
+        ksCur.calibration.cy1 = rec.value(QStringLiteral("cy1")).toDouble(ksCur.calibration.cy1);
+        ksCur.calibration.r1 = rec.value(QStringLiteral("r1")).toDouble(ksCur.calibration.r1);
+        ksCur.calibration.roll1Deg = rec.value(QStringLiteral("roll1Deg")).toDouble(ksCur.calibration.roll1Deg);
+        ksCur.calibration.cx2 = rec.value(QStringLiteral("cx2")).toDouble(ksCur.calibration.cx2);
+        ksCur.calibration.cy2 = rec.value(QStringLiteral("cy2")).toDouble(ksCur.calibration.cy2);
+        ksCur.calibration.r2 = rec.value(QStringLiteral("r2")).toDouble(ksCur.calibration.r2);
+        ksCur.calibration.roll2Deg = rec.value(QStringLiteral("roll2Deg")).toDouble(ksCur.calibration.roll2Deg);
+        ksCur.calibration.fovDeg = rec.value(QStringLiteral("fovDeg")).toDouble(ksCur.calibration.fovDeg);
+        ksCur.calibration.cropTop = rec.value(QStringLiteral("cropTop")).toDouble(ksCur.calibration.cropTop);
+        ksCur.calibration.cropBottom = rec.value(QStringLiteral("cropBottom")).toDouble(ksCur.calibration.cropBottom);
+        ksCur.calibration.sanitize();
+
+        m_kandao.setSettings(ksCur);
+        m_kandao.saveSettingsToFile(kandaoConfigFilePath());
+
+        if (m_kandaoRadiusSpin) { m_kandaoRadiusSpin->blockSignals(true); m_kandaoRadiusSpin->setValue(ksCur.calibration.r1); m_kandaoRadiusSpin->blockSignals(false); }
+        if (m_kandaoFovSpin) { m_kandaoFovSpin->blockSignals(true); m_kandaoFovSpin->setValue(ksCur.calibration.fovDeg); m_kandaoFovSpin->blockSignals(false); }
+        if (m_kandaoCropTopSpin) { m_kandaoCropTopSpin->blockSignals(true); m_kandaoCropTopSpin->setValue(ksCur.calibration.cropTop); m_kandaoCropTopSpin->blockSignals(false); }
+        if (m_kandaoCropBottomSpin) { m_kandaoCropBottomSpin->blockSignals(true); m_kandaoCropBottomSpin->setValue(ksCur.calibration.cropBottom); m_kandaoCropBottomSpin->blockSignals(false); }
+
+        if (m_kandaoFindLabel) {
+            m_kandaoFindLabel->setText(QStringLiteral("Calibración de fábrica importada: L1(cx=%1, cy=%2, r=%3) · L2(cx=%4, cy=%5, r=%6) · FOV=%7°")
+                                           .arg(ksCur.calibration.cx1, 0, 'f', 3)
+                                           .arg(ksCur.calibration.cy1, 0, 'f', 3)
+                                           .arg(ksCur.calibration.r1, 0, 'f', 3)
+                                           .arg(ksCur.calibration.cx2, 0, 'f', 3)
+                                           .arg(ksCur.calibration.cy2, 0, 'f', 3)
+                                           .arg(ksCur.calibration.r2, 0, 'f', 3)
+                                           .arg(ksCur.calibration.fovDeg, 0, 'f', 1));
+            m_kandaoFindLabel->setVisible(true);
+        }
+        if (m_kandaoLiveCheck && !m_kandaoLiveCheck->isChecked()) {
+            m_kandaoLiveCheck->setChecked(true);
+        }
+    });
+    lensRow->addWidget(importCalibBtn);
     lensRow->addStretch();
     layout->addLayout(lensRow);
 
