@@ -375,8 +375,10 @@ void KandaoClient::fetchDualSnapshots()
     const qint64 ts = QDateTime::currentMSecsSinceEpoch();
     if (!m_leftPending) {
         m_leftPending = true;
-        QNetworkReply *rep = m_nam.get(QNetworkRequest(QUrl(
-            QStringLiteral("%1/snapshot/%2.jpg?t=%3").arg(base, m_settings.camLeftId).arg(ts))));
+        QNetworkRequest req{QUrl(QStringLiteral("%1/snapshot/%2.jpg?t=%3").arg(base, m_settings.camLeftId).arg(ts))};
+        req.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+        req.setTransferTimeout(3500);
+        QNetworkReply *rep = m_snapNam.get(req);
         connect(rep, &QNetworkReply::finished, this, [this, rep]() {
             m_leftPending = false;
             if (rep->error() == QNetworkReply::NoError) {
@@ -392,8 +394,10 @@ void KandaoClient::fetchDualSnapshots()
 
     if (!m_rightPending) {
         m_rightPending = true;
-        QNetworkReply *rep = m_nam.get(QNetworkRequest(QUrl(
-            QStringLiteral("%1/snapshot/%2.jpg?t=%3").arg(base, m_settings.camRightId).arg(ts))));
+        QNetworkRequest req{QUrl(QStringLiteral("%1/snapshot/%2.jpg?t=%3").arg(base, m_settings.camRightId).arg(ts))};
+        req.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+        req.setTransferTimeout(3500);
+        QNetworkReply *rep = m_snapNam.get(req);
         connect(rep, &QNetworkReply::finished, this, [this, rep]() {
             m_rightPending = false;
             if (rep->error() == QNetworkReply::NoError) {

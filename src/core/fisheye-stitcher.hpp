@@ -28,9 +28,9 @@ struct FisheyeCalibration {
     double cropTop = 0.28;       // Fraccion de techo recortada (0..0.45)
     double cropBottom = 0.28;    // Fraccion de piso recortada (0..0.45)
 
-    // Resolucion de la franja panoramica de salida
-    int outWidth = 2560;
-    int outHeight = 720;
+    // Resolucion de la franja panoramica de salida (1920x540 entra completa en un lienzo 1080p)
+    int outWidth = 1920;
+    int outHeight = 540;
 
     bool operator==(const FisheyeCalibration &o) const;
     bool operator!=(const FisheyeCalibration &o) const { return !(*this == o); }

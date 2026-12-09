@@ -107,6 +107,7 @@ private:
     void tryEmitStitchedFrame();
 
     QNetworkAccessManager m_nam;
+    QNetworkAccessManager m_snapNam;
     KandaoSettings m_settings;
     FisheyeStitcher m_stitcher;
 
